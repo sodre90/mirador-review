@@ -776,7 +776,7 @@ test("a post that fails as a whole says why above Post on every page showing the
   await otherPage.close();
 });
 
-test("Approve submits the review with its comments; a refusal keeps them posted and the review pending, Comment then submits it with the user's summary, and the next round's verdict picks how to post again", async ({ page }) => {
+test("Approve submits the review with its comments; a refusal keeps them posted and the review pending, Comment then submits it with the user's summary, and the next round's verdict picks how to post again; a comment or a request for changes with line comments needs no summary", async ({ page }) => {
   rmSync(ghLoggedOut, { force: true });
   await signIn(page, host);
   const addProject = page.getByRole("button", { name: "+ Add a project directory" });
@@ -798,6 +798,14 @@ test("Approve submits the review with its comments; a refusal keeps them posted 
   await expect(summary).toHaveValue("two small questions.");
   await expect(postPanel).toContainText("and posting submits your review as an approval, which everyone sees at once");
 
+  await postPanel.getByRole("radio", { name: "Comment" }).check();
+  await summary.fill("");
+  await expect(summary).toHaveAttribute("placeholder", "Optional");
+  await expect(postPanel).not.toContainText("needs a summary on GitHub");
+  await expect(postPanel.getByRole("button", { name: "Post 2 findings and comment" })).toBeEnabled();
+  await postPanel.getByRole("radio", { name: "Approve" }).check();
+  await summary.fill("two small questions.");
+
   writeFileSync(ghRefusesSubmit, "");
   try {
     await postPanel.getByRole("button", { name: "Post 2 findings and approve" }).click();
@@ -809,10 +817,12 @@ test("Approve submits the review with its comments; a refusal keeps them posted 
 
   await postPanel.getByRole("radio", { name: "Request changes" }).check();
   await summary.fill("");
-  await expect(postPanel).toContainText("Request changes needs a summary on GitHub.");
-  await expect(postPanel.getByRole("button", { name: "Request changes" })).toBeDisabled();
+  await expect(postPanel).not.toContainText("needs a summary on GitHub");
+  await expect(postPanel.getByRole("button", { name: "Request changes" })).toBeEnabled();
 
   await postPanel.getByRole("radio", { name: "Comment" }).check();
+  await expect(postPanel).not.toContainText("needs a summary on GitHub");
+  await expect(postPanel.getByRole("button", { name: "Comment on the pull request" })).toBeEnabled();
   await summary.fill("Two questions on the fallback.");
   await postPanel.getByRole("button", { name: "Comment on the pull request" }).click();
   await expect(postPanel.locator(".posted-note")).toHaveText("2 findings are on your review, submitted as a comment. Open it on GitHub");
@@ -829,7 +839,7 @@ test("Approve submits the review with its comments; a refusal keeps them posted 
   await expect(summary).toHaveValue("both questions are answered.");
 });
 
-test("a review with nothing to comment on says so on its Findings tab, links its pull request there and in the Overview, and approves it with no comments", async ({ page }) => {
+test("a review with nothing to comment on says so on its Findings tab, links its pull request there and in the Overview, needs a summary to comment or request changes, and approves it with no comments", async ({ page }) => {
   rmSync(ghLoggedOut, { force: true });
   await signIn(page, host);
   const addProject = page.getByRole("button", { name: "+ Add a project directory" });
@@ -846,6 +856,14 @@ test("a review with nothing to comment on says so on its Findings tab, links its
   await expect(view.locator(".post-panel").getByRole("link", { name: "team/shop pull 7" })).toHaveAttribute("href", PULL_REQUEST);
   await expect(view.getByRole("button", { name: /^Post/ })).toHaveCount(0);
   await expect(view.locator(".post-panel")).toContainText("Posting submits your review as an approval, which everyone sees at once.");
+  await view.getByRole("radio", { name: "Comment" }).check();
+  await view.getByRole("textbox", { name: "Summary" }).fill("");
+  await expect(view.locator(".post-panel")).toContainText("Comment needs a summary on GitHub.");
+  await expect(view.getByRole("button", { name: "Comment on the pull request" })).toBeDisabled();
+  await view.getByRole("radio", { name: "Request changes" }).check();
+  await expect(view.locator(".post-panel")).toContainText("Request changes needs a summary on GitHub.");
+  await expect(view.getByRole("button", { name: "Request changes" })).toBeDisabled();
+  await view.getByRole("radio", { name: "Approve" }).check();
   await view.getByRole("button", { name: "Approve the pull request" }).click();
   await expect(view.locator(".posted-note")).toHaveText("Your review is submitted as an approval. Open it on GitHub");
   await expect(view.getByRole("button", { name: "Approve the pull request" })).toHaveCount(0);
