@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { codeReviewPlugin } from "../host.ts";
 import type { CanvasHost } from "../mirador/api.ts";
 import type { GitHubCli } from "../host/review/github.ts";
-import { postAsOf, postBodyOf, verdictInBrief, verdictReason, type Review, type ReviewAnswer, type ReviewFinding, type Tour } from "../shared/review.ts";
+import { postAsNeedsBody, postAsOf, postBodyOf, verdictInBrief, verdictReason, type Review, type ReviewAnswer, type ReviewFinding, type Tour } from "../shared/review.ts";
 import type { PlaceInWalkthrough } from "../shared/walkthrough-actions.ts";
 import { gitRepository, reviewRequest } from "./review-repository.ts";
 
@@ -122,6 +122,15 @@ describe("how a review is posted, until the user chooses", () => {
     expect(verdictReason("Approve.")).toBe("");
     expect(postBodyOf({ verdict: "Approve: fine.", postBody: "" })).toBe("");
     expect(postBodyOf({ verdict: "Approve: fine." })).toBe("fine.");
+  });
+
+  test("needs a summary for a comment or a request for changes only without line comments", () => {
+    expect(postAsNeedsBody("request-changes", false)).toBe(true);
+    expect(postAsNeedsBody("comment", false)).toBe(true);
+    expect(postAsNeedsBody("request-changes", true)).toBe(false);
+    expect(postAsNeedsBody("comment", true)).toBe(false);
+    expect(postAsNeedsBody("approve", false)).toBe(false);
+    expect(postAsNeedsBody("draft", false)).toBe(false);
   });
 });
 

@@ -596,6 +596,7 @@ function PostAsChoice({
   item,
   postAs,
   body,
+  summaryRequired,
   disabled = false,
   onChoice,
   onBody,
@@ -603,6 +604,7 @@ function PostAsChoice({
   item: ReviewItem;
   postAs: PostAs;
   body: string;
+  summaryRequired: boolean;
   disabled?: boolean;
   onChoice: (postAs: PostAs) => void;
   onBody: (body: string) => void;
@@ -635,7 +637,7 @@ function PostAsChoice({
             {...host.typingAidAttributes}
             value={body}
             rows={Math.max(2, body.split("\n").length)}
-            placeholder={postAsNeedsBody(postAs) ? "GitHub needs a summary for this" : "Optional"}
+            placeholder={summaryRequired ? "GitHub needs a summary for this" : "Optional"}
             onChange={(event) => onBody(event.target.value)}
             onBlur={() => host.choosePost({ body })}
           />
@@ -704,7 +706,9 @@ function PostPanel({ item }: { item: ReviewItem }) {
   const resolving = answersToPost.filter((answer) => answer.resolve && !answer.resolved).length;
   const somethingNew = toPost.length + answersToPost.length > 0;
   const canPost = somethingNew || (postAs !== "draft" && !review.submittedAs);
-  const needsBody = postAs !== "draft" && postAsNeedsBody(postAs) && !body.trim();
+  const carriesLineComments = toPost.length + answersToPost.length + (review.submittedAs ? 0 : posted + postedAnswers) > 0;
+  const summaryRequired = postAsNeedsBody(postAs, carriesLineComments);
+  const needsBody = summaryRequired && !body.trim();
   const progressDisplay = review.posting ? describePostProgress(review.postProgress) : null;
   const keptGoAs = `Kept findings go to the pull request as comments${answers.length > 0 ? ", and kept answers as replies in their conversations" : ""}`;
   return (
@@ -712,7 +716,7 @@ function PostPanel({ item }: { item: ReviewItem }) {
       <h3>
         Pull request <PullRequestLink pullRequest={review.pullRequest} />
       </h3>
-      <PostAsChoice item={item} postAs={postAs} body={body} disabled={review.posting} onChoice={choosePostAs} onBody={setTypedBody} />
+      <PostAsChoice item={item} postAs={postAs} body={body} summaryRequired={summaryRequired} disabled={review.posting} onChoice={choosePostAs} onBody={setTypedBody} />
       {postAs === "draft" ? (
         <p>
           {keptGoAs} on a pending review, which only you see until you submit it on GitHub. Dropped ones stay here.
