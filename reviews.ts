@@ -1,11 +1,11 @@
 import * as z from "zod/v4";
 import type { CanvasActionContext, CanvasPluginContext, CanvasTool, PluginItem, PluginItemType } from "./mirador/api.ts";
-import { anchorLabel, answersOf, findingSeverities, isCommentable, postBodyOf, verdictInBrief, verdictReason, type PostAs, type PostProgress, type Review, type ReviewAnswer, type ReviewFinding } from "./shared/review.ts";
+import { anchorLabel, answersOf, answersToPost, findingSeverities, findingsToPost, isCommentable, postBodyOf, verdictInBrief, verdictReason, type PostAs, type PostProgress, type Review, type ReviewAnswer, type ReviewFinding } from "./shared/review.ts";
 import type { WalkthroughAction } from "./shared/walkthrough-actions.ts";
 import { answersToConversations } from "./host/review/answers.ts";
 import { carryOverAnswerChoices, carryOverChoices, ofSamePullRequest, postChoiceToCarryOver, reviewToCarryOverFrom } from "./host/review/carry-over.ts";
 import { applyReviewEdit, readEditAnchors, REVIEW_NOT_CHANGED, type ReviewEdit } from "./host/review/edit.ts";
-import { answersToPost, findingsToPost, gitHubCliProblemOn, PendingReviewOfOtherCommit, postReview, PullRequestMovedOn, type GitHubCli, type PostStepUpdate } from "./host/review/github.ts";
+import { gitHubCliProblemOn, PendingReviewOfOtherCommit, postReview, PullRequestMovedOn, type GitHubCli, type PostStepUpdate } from "./host/review/github.ts";
 import { allOrEveryProblem, ReviewProblems, snapshotReview, type ReviewRequest } from "./host/review/snapshot.ts";
 
 const anchorSchema = (what: string) =>

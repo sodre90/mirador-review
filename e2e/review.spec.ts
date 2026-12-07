@@ -776,7 +776,7 @@ test("a post that fails as a whole says why above Post on every page showing the
   await otherPage.close();
 });
 
-test("Approve submits the review with its comments; a refusal keeps them posted and the review pending, Comment then submits it with the user's summary, and the next round's verdict picks how to post again; a comment or a request for changes with line comments needs no summary", async ({ page }) => {
+test("Approve submits the review with its comments; a refusal keeps them posted and the review pending, Comment then submits it with the user's summary, and the next round's verdict picks how to post again; a comment or a request for changes with line comments needs no summary, but the next round's comments are on the submitted review, so it needs one again", async ({ page }) => {
   rmSync(ghLoggedOut, { force: true });
   await signIn(page, host);
   const addProject = page.getByRole("button", { name: "+ Add a project directory" });
@@ -837,6 +837,10 @@ test("Approve submits the review with its comments; a refusal keeps them posted 
   await callPluginTool(host, conversationId, "review", review({ verdict: "Approve: both questions are answered." }));
   await expect(postPanel.getByRole("radio", { name: "Approve" })).toBeChecked();
   await expect(summary).toHaveValue("both questions are answered.");
+  await postPanel.getByRole("radio", { name: "Comment" }).check();
+  await summary.fill("");
+  await expect(postPanel).toContainText("Comment needs a summary on GitHub.");
+  await expect(postPanel.getByRole("button", { name: "Comment on the pull request" })).toBeDisabled();
 });
 
 test("a review with nothing to comment on says so on its Findings tab, links its pull request there and in the Overview, needs a summary to comment or request changes, and approves it with no comments", async ({ page }) => {

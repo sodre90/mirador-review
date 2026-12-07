@@ -6,6 +6,7 @@ import {
   anchorLabel,
   answersOf,
   ASKED_TO_REVIEW_AGAIN,
+  carriesLineComments,
   compareUrl,
   excerptRows,
   findingNumber,
@@ -706,8 +707,7 @@ function PostPanel({ item }: { item: ReviewItem }) {
   const resolving = answersToPost.filter((answer) => answer.resolve && !answer.resolved).length;
   const somethingNew = toPost.length + answersToPost.length > 0;
   const canPost = somethingNew || (postAs !== "draft" && !review.submittedAs);
-  const carriesLineComments = toPost.length + answersToPost.length + (review.submittedAs ? 0 : posted + postedAnswers) > 0;
-  const summaryRequired = postAsNeedsBody(postAs, carriesLineComments);
+  const summaryRequired = postAsNeedsBody(postAs, carriesLineComments(review));
   const needsBody = summaryRequired && !body.trim();
   const progressDisplay = review.posting ? describePostProgress(review.postProgress) : null;
   const keptGoAs = `Kept findings go to the pull request as comments${answers.length > 0 ? ", and kept answers as replies in their conversations" : ""}`;

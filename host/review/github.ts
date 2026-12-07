@@ -1,6 +1,6 @@
 import { delimiter } from "node:path";
 import { currentPath } from "../current-path.ts";
-import { answersOf, isCommentable, pendingReviewOfOtherCommitNote, pullRequestMovedOnNote, type ConversationComment, type GitHubCliProblem, type PostAs, type PostProgress, type PullRequestRef, type Review, type ReviewAnswer, type ReviewFinding, type SubmittedAs } from "../../shared/review.ts";
+import { answersToPost, findingsToPost, pendingReviewOfOtherCommitNote, pullRequestMovedOnNote, type ConversationComment, type GitHubCliProblem, type PostAs, type PostProgress, type PullRequestRef, type Review, type ReviewAnswer, type ReviewFinding, type SubmittedAs } from "../../shared/review.ts";
 
 const PULL_REQUEST_URL = /^https:\/\/([^/\s]+)\/([^/\s]+)\/([^/\s]+)\/pull\/(\d+)(?:[/?#]\S*)?$/;
 
@@ -160,14 +160,6 @@ export function conversationNamed(conversations: PullRequestConversation[], name
   const commentId = COMMENT_ID.exec(trimmed)?.[1];
   return conversations.find(({ threadId, commentIds }) => threadId === trimmed || (commentId !== undefined && commentIds.includes(Number(commentId))));
 }
-
-const fileOf = (review: Review, path: string) => review.files.find((file) => file.path === path);
-
-/** Kept findings not posted yet, on lines GitHub accepts comments on. */
-export const findingsToPost = (review: Review) =>
-  review.findings.filter((finding) => finding.decision === "keep" && !finding.postedAs && isCommentable(fileOf(review, finding.at.path), finding.at));
-
-export const answersToPost = (review: Review) => answersOf(review).filter((answer) => answer.decision === "keep" && !answer.postedAs);
 
 function threadInput(reviewId: string, { at, body }: ReviewFinding) {
   const range = at.endLine > at.line ? { startLine: at.line, startSide: "RIGHT" } : {};
