@@ -275,6 +275,27 @@ describe("the review plugin: reviews", () => {
     expect(edited.agentEditedAt).toEqual(expect.any(Number));
   });
 
+  test("the agent's edit of the newest review, when a newer one comes while git is read, changes neither and names the one the user sees now", async () => {
+    const { store, callTool, items } = await setUp();
+    const { directory } = gitRepository();
+    await callTool("review", reviewRequest(directory));
+    const [older] = items();
+
+    const editing = callTool("update_review", { findings: [{ id: "finding-1", at: "service.ts:2", body: "Name it." }] });
+    // The edit picks its review at once, then reads git, which takes longer than a turn of the event loop.
+    await new Promise((resolve) => setImmediate(resolve));
+    const newer = { ...older!, id: "newer", createdAt: older!.createdAt + 1 };
+    store.saveCanvasItem(newer);
+
+    expect(await editing).toEqual({
+      text: "The review was not changed. Fix these and call update_review again:\n- review newer was published while this change was made, and the user sees it now; change it by the ids the review tool reported for it.",
+      isError: true,
+    });
+    expect(items().map(({ id }) => id)).toEqual([older!.id, "newer"]);
+    expect(items()[0]).toEqual(older!);
+    expect(items()[1]).toEqual(newer);
+  });
+
   test("the agent's edit names a review this conversation does not have", async () => {
     const { callTool } = await setUp();
     expect(await callTool("update_review", { summary: "?" })).toEqual({

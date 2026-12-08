@@ -433,12 +433,19 @@ export function codeReviews(gh: GitHubCli) {
       "Change parts of a review already on the canvas, in place: reword, move, add or take out findings, change answers, the tour, the summary or the verdict. Only what you pass changes; the user keeps their place in the review and their choices on everything else. Name findings and answers by the ids the review tool reported (finding-2, answer-1). Publish the whole review again with review only when the code under review changed. The author of the change never sees earlier versions of a finding or answer, so a new body stands on its own: never refer to what it said before, as in \"updated\", \"as noted earlier\" or \"on second look\".",
     input: z.toJSONSchema(reviewEditSchema, { io: "input" }),
     onDemand: true,
-    /** The edit is applied to the review as it is once git has been read, so a choice the user made meanwhile stays. */
+    /**
+     * The edit is applied to the review as it is once git has been read, so a choice the user made meanwhile stays. A
+     * review published meanwhile numbers its findings anew, so the agent's ids may name others in it.
+     */
     async run(input, context) {
       const edit = input as ReviewEdit & { review?: string };
       const target = reviewToEdit(context, edit.review);
       const anchors = await readEditAnchors(target.data, edit);
-      const { review, changed, removed } = applyReviewEdit(reviewNamed(context, target.id).data, edit, anchors);
+      const toEditNow = reviewToEdit(context, edit.review);
+      if (toEditNow.id !== target.id) {
+        throw new ReviewProblems([`review ${toEditNow.id} was published while this change was made, and the user sees it now; change it by the ids the review tool reported for it.`], REVIEW_NOT_CHANGED);
+      }
+      const { review, changed, removed } = applyReviewEdit(toEditNow.data, edit, anchors);
       const item = context.change(target.id, { data: { ...review, agentEdit: { at: Date.now(), parts: changed } } });
       return describeEdit(item.id, item.data, changed, removed);
     },
