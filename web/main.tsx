@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type { PluginItem, PluginItemContext, PluginViewBridge } from "../mirador/api.ts";
 import type { GitHubCliProblem, Review, Tour } from "../shared/review.ts";
-import type { Recalled, WalkthroughAction } from "../shared/walkthrough-actions.ts";
+import type { Recalled, ResolveSymbolResult, WalkthroughAction } from "../shared/walkthrough-actions.ts";
 import type { ReviewItem, TourItem } from "../shared/walkthrough-items.ts";
 import { ExternalImagesBlocked } from "./Markdown.tsx";
 import { DEFAULT_FLOW_BAND_SHARE, DEFAULT_REVIEW_LIST_SHARE, DEFAULT_STACKED_LIST_SHARE } from "./pane-shares.ts";
@@ -48,6 +48,7 @@ function useBridgedHost(item: PluginItem<Walkthrough>, context: PluginItemContex
     post: (choice) => reviewOnly({ kind: "post", ...choice }),
     reviewAgain: () => reviewOnly({ kind: "review-again" }),
     readFile: async (path) => (await send({ kind: "read-file", path })) as string[],
+    resolveSymbol: async (query) => (await send({ kind: "resolve-symbol", ...query })) as ResolveSymbolResult,
     checkGitHubCli: async () => (isReview ? ((await send({ kind: "check-github-cli" })) as GitHubCliProblem | null) : null),
     ask: (text) =>
       bridge.prompt(text).then(

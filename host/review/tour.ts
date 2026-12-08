@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import type { ReviewFile, Tour, TourChanges } from "../../shared/review.ts";
 import { IDENTITY, WITHOUT_SAFECRLF } from "../git-identity.ts";
 import { hideUnreadableDiffs, parseGitDiff } from "./diff.ts";
-import { AnchorReader, diskLines, git, gitOrProblem, linesAt, mapInOrder, pathInside, ReviewProblems, type LineSource } from "./snapshot.ts";
+import { AnchorReader, diskLines, git, gitOrProblem, linesAt, mapInOrder, pathInside, readDiskFileLines, readGitBlobLines, repoRelativePath, ReviewProblems, type LineSource } from "./snapshot.ts";
 
 export interface TourRequest {
   title: string;
@@ -127,11 +127,24 @@ export async function snapshotTour(request: TourRequest, keep = TOURS_KEPT): Pro
   };
 }
 
-/** A changed file of the tour as it was published, so the page can show more of it than the diff does. */
+/** Any text file of the tour's folder: from the published git snapshot when present, falling back to disk for gitignored files or tours without `since`. */
 export async function touredFileLines(tour: Tour, path: string) {
-  const file = tour.files.find((candidate) => candidate.path === path);
-  if (!file || file.change === "deleted" || !tour.changes) throw new Error(`${path} is not a file this tour shows changes of.`);
-  return linesAt(tour.folder, tour.changes.snapshot, path).catch(() => {
-    throw new Error(`Git no longer has ${path} as it was when the tour was published: Mirador keeps the files of a repository's newest ${TOURS_KEPT} tours. The steps still show their lines.`);
-  });
+  const normalized = repoRelativePath(tour.folder, path);
+  if (!normalized) throw new Error(`${path} is outside ${tour.folder}.`);
+  if (tour.changes) {
+    const fromSnapshot = await readGitBlobLines(tour.folder, tour.changes.snapshot, normalized, normalized);
+    if (fromSnapshot) return fromSnapshot;
+    const snapshotExists = await git(tour.folder, ["cat-file", "-e", `${tour.changes.snapshot}^{tree}`]).then(
+      () => true,
+      () => false,
+    );
+    if (!snapshotExists) {
+      throw new Error(
+        `Git no longer has ${normalized} as it was when the tour was published: Mirador keeps the files of a repository's newest ${TOURS_KEPT} tours. The steps still show their lines.`,
+      );
+    }
+  }
+  const fromDisk = await readDiskFileLines(tour.folder, normalized, normalized);
+  if (fromDisk) return fromDisk;
+  throw new Error(`${normalized} is not a file in ${tour.folder}.`);
 }

@@ -4,6 +4,7 @@ import type { Review, Tour } from "./shared/review.ts";
 import type { PlaceInWalkthrough, Recalled, StoredPaneShares, WalkthroughAction } from "./shared/walkthrough-actions.ts";
 import { fileInCheckout, launchIdea } from "./host/review/editor.ts";
 import { ghCli, type GitHubCli } from "./host/review/github.ts";
+import { resolveReviewSymbol, resolveTourSymbol, type SymbolQuery } from "./host/review/navigate.ts";
 import { reviewedFileLines } from "./host/review/snapshot.ts";
 import { snapshotTour, touredFileLines } from "./host/review/tour.ts";
 import { codeReviews, reviewActionKinds, type ReviewAction } from "./reviews.ts";
@@ -57,6 +58,9 @@ const isReviewAction = (action: WalkthroughAction): action is ReviewAction => (r
 const readFile = (item: PluginItem<Walkthrough>, path: string) =>
   isReview(item) ? reviewedFileLines(item.data, path) : touredFileLines(item.data as Tour, path);
 
+const resolveSymbol = (item: PluginItem<Walkthrough>, query: SymbolQuery) =>
+  isReview(item) ? resolveReviewSymbol(item.data, query) : resolveTourSymbol(item.data as Tour, query);
+
 const checkoutOf = (item: PluginItem<Walkthrough>) => (isReview(item) ? item.data.repository : (item.data as Tour).folder);
 
 const tourTool: CanvasTool<Tour> = {
@@ -103,6 +107,8 @@ export function codeReviewPlugin(gh: GitHubCli): CanvasHost<Walkthrough> {
         return void leavePlace(context, item.id, action.place);
       case "read-file":
         return readFile(item, action.path);
+      case "resolve-symbol":
+        return resolveSymbol(item, { path: action.path, line: action.line, column: action.column, lineText: action.lineText });
       case "open-in-editor":
         return void openInEditor(fileInCheckout(checkoutOf(item), action.path, action.line), action.line, context);
     }

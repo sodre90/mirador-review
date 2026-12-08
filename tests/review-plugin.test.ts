@@ -58,20 +58,37 @@ describe("the review plugin: tours", () => {
     expect(canvasUseGuidance(plugins.guidance)).toContain("\n- tour: explaining how code works,");
   });
 
-  test("a tour is the plugin's item, and a changed file reads as it was when the tour was published, not as it is now", async () => {
+  test("a tour is the plugin's item, and files read as they were when the tour was published, including unmodified ones", async () => {
     const { callTool, items, plugins } = await setUp();
     const { directory } = gitRepository();
-    writeFileSync(join(directory, "service.ts"), "export function serve() {\n  return load() + 2;\n}\n");
+    writeFileSync(join(directory, "helper.ts"), "export function load() {\n  return 1;\n}\n");
+    const runGit = (...args: string[]) =>
+      Bun.spawnSync(["git", "-C", directory, "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args]);
+    runGit("add", "helper.ts");
+    runGit("commit", "-q", "-m", "add helper");
+    writeFileSync(join(directory, "service.ts"), 'import { load } from "./helper.ts";\nexport function serve() {\n  return load() + 2;\n}\n');
 
-    const shown = await callTool("tour", { title: "Serve", folder: directory, since: "main", summary: "Adds two.", flow: [{ title: "Entry", at: "service.ts:2", say: "Adds." }] });
+    const shown = await callTool("tour", { title: "Serve", folder: directory, since: "main", summary: "Adds two.", flow: [{ title: "Entry", at: "service.ts:3", say: "Adds." }] });
     writeFileSync(join(directory, "service.ts"), "changed again\n");
+    writeFileSync(join(directory, "helper.ts"), "rewritten later\n");
 
     const [tour] = items();
-    expect(shown).toEqual({ text: `Shown to the user as tour ${tour!.id}: 1 flow steps, 1 files changed since main.`, isError: false });
+    expect(shown).toEqual({ text: `Shown to the user as tour ${tour!.id}: 1 flow steps, 2 files changed since main.`, isError: false });
     expect(tour).toMatchObject({ kind: "plugin", plugin: "review", type: "tour", icon: "↯", placement: "page", title: "Serve" });
-    expect((tour!.data as Tour).files.map(({ path }) => path)).toEqual(["service.ts"]);
-    expect(await plugins.act(tour!.id, { kind: "read-file", path: "service.ts" })).toEqual(["export function serve() {", "  return load() + 2;", "}"]);
-    await expect(plugins.act(tour!.id, { kind: "read-file", path: "other.ts" })).rejects.toThrow("other.ts is not a file this tour shows changes of.");
+    expect((tour!.data as Tour).files.map(({ path }) => path)).toEqual(["helper.ts", "service.ts"]);
+    expect(await plugins.act(tour!.id, { kind: "read-file", path: "service.ts" })).toEqual([
+      'import { load } from "./helper.ts";',
+      "export function serve() {",
+      "  return load() + 2;",
+      "}",
+    ]);
+    expect(await plugins.act(tour!.id, { kind: "read-file", path: "helper.ts" })).toEqual(["export function load() {", "  return 1;", "}"]);
+    expect(await plugins.act(tour!.id, { kind: "resolve-symbol", path: "service.ts", line: 3, column: 10 })).toMatchObject({
+      symbol: "load",
+      targets: [{ path: "helper.ts", line: 1 }],
+    });
+    await expect(plugins.act(tour!.id, { kind: "read-file", path: "other.ts" })).rejects.toThrow("other.ts is not a file in");
+    await expect(plugins.act(tour!.id, { kind: "read-file", path: "../outside.ts" })).rejects.toThrow("../outside.ts is outside");
   });
 
   test("wrong anchors all go back to the agent, and nothing is shown", async () => {

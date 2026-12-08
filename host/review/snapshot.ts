@@ -70,9 +70,74 @@ export async function gitOrProblem(directory: string, args: string[], problems: 
   }
 }
 
-const linesOfText = (text: string) => text.replace(/\n$/, "").split("\n");
+const linesOfText = (text: string) => text.replace(/\r?\n$/, "").split(/\r?\n/);
+
+export const MAX_READ_FILE_BYTES = 2 * 1024 * 1024;
+const BINARY_SNIFF_BYTES = 8192;
+
+export class UnreadableFileError extends Error {}
+
+function decodeSourceLines(bytes: Uint8Array, displayPath: string) {
+  const sniffLength = Math.min(bytes.byteLength, BINARY_SNIFF_BYTES);
+  for (let index = 0; index < sniffLength; index++) {
+    if (bytes[index] === 0) throw new UnreadableFileError(`${displayPath} is a binary file.`);
+  }
+  return linesOfText(new TextDecoder().decode(bytes));
+}
+
+async function readStreamUpTo(stream: ReadableStream<Uint8Array>, limit: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (total + value.byteLength > limit) {
+        await reader.cancel();
+        return { bytes: new Uint8Array(0), truncated: true };
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { bytes: combined, truncated: false };
+}
 
 export const linesAt = async (root: string, treeish: string, path: string) => linesOfText(await git(root, ["cat-file", "blob", `${treeish}:${path}`]));
+
+/**
+ * Reads a git blob as source lines, refusing binary blobs and files past MAX_READ_FILE_BYTES before buffering the
+ * whole object. Returns null when the blob does not exist in `treeish`.
+ */
+export async function readGitBlobLines(root: string, treeish: string, path: string, displayPath = path): Promise<string[] | null> {
+  const child = Bun.spawn(["git", "-C", root, "-c", "core.quotepath=false", ...GIT_WITHOUT_REPOSITORY_PROGRAMS, "cat-file", "blob", `${treeish}:${path}`], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, ...repositoryAsCommitted(root) },
+  });
+  const [{ bytes, truncated }, errors] = await Promise.all([readStreamUpTo(child.stdout, MAX_READ_FILE_BYTES), new Response(child.stderr).text()]);
+  if (truncated) {
+    child.kill();
+    await child.exited;
+    throw new UnreadableFileError(`${displayPath} is too large to show here.`);
+  }
+  const exitCode = await child.exited;
+  if (exitCode !== 0) {
+    void errors;
+    return null;
+  }
+  return decodeSourceLines(bytes, displayPath);
+}
 
 /** Where anchors read their lines from, named the way a problem with a missing file says it. */
 export interface LineSource {
@@ -90,8 +155,29 @@ const isOutside = (relativePath: string) => relativePath === "" || relativePath 
 
 /** `path` from `folder` with no `.` or `..` left in it, or null when it leads out of the folder. */
 export function pathInside(folder: string, path: string) {
+  if (!path || path.includes("\0")) return null;
   const inside = relative(folder, resolve(folder, path));
   return isOutside(inside) ? null : inside;
+}
+
+/** `path` relative to `folder` using POSIX separators as git expects, or null when it leads out of `folder`. */
+export function repoRelativePath(folder: string, path: string) {
+  const inside = pathInside(folder, path);
+  return inside ? inside.split(sep).join(posix.sep) : null;
+}
+
+/** Reads a text file inside `folder` from disk, rejecting symlinks out of `folder`, binaries and oversized files. */
+export async function readDiskFileLines(folder: string, path: string, displayPath = path): Promise<string[] | null> {
+  const inside = pathInside(folder, path);
+  const file = inside && join(folder, inside);
+  if (!file || !existsSync(file)) return null;
+  const stat = statSync(file);
+  if (!stat.isFile()) return null;
+  const realFolder = realpathSync(folder);
+  const realFile = realpathSync(file);
+  if (!pathInside(realFolder, realFile)) return null;
+  if (stat.size > MAX_READ_FILE_BYTES) throw new UnreadableFileError(`${displayPath} is too large to show here.`);
+  return decodeSourceLines(await Bun.file(realFile).bytes(), displayPath);
 }
 
 /** Files as they are on disk now, gitignored ones included, as long as they are inside `folder`. */
@@ -105,11 +191,13 @@ export const diskLines = (folder: string): LineSource => ({
   where: `in ${folder}`,
 });
 
-/** The reviewed version of one of the review's changed files, so the page can show more of it than the diff does. */
+/** Any text file of the repository at the reviewed commit, changed or unchanged, so the view can navigate across the codebase. */
 export async function reviewedFileLines(review: Review, path: string) {
-  const file = review.files.find((candidate) => candidate.path === path);
-  if (!file || file.change === "deleted") throw new Error(`${path} is not a file this review changes.`);
-  return linesAt(review.repository, review.headCommit, path);
+  const normalized = repoRelativePath(review.repository, path);
+  if (!normalized) throw new Error(`${path} is outside the repository.`);
+  const lines = await readGitBlobLines(review.repository, review.headCommit, normalized, normalized);
+  if (!lines) throw new Error(`${normalized} is not a file in the reviewed version (${review.headCommit.slice(0, 10)}).`);
+  return lines;
 }
 
 /** The anchor with as much context as the cap leaves room for, before the anchor first; an anchor over the cap keeps its two ends. */

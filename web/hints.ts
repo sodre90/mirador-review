@@ -7,6 +7,10 @@ export const hints = {
     "Resolve this conversation on GitHub when its answer is posted. The answer waits on your pending review until you submit it, but the conversation shows as resolved to everyone at once.",
   askAndUpdateReview:
     "Ask, and tell the agent to update the parts of the review its answer changes, such as a finding, the tour, the summary or the verdict. They change in place, and the rest stays as you left it.",
+  codeNavBack: "Go back to the previous code location.",
+  codeNavClose: "Close the code view and return to where you jumped from.",
+  codeNavForward: "Go forward to the next code location.",
+  codeNavViewDiff: "Open this file's changes in the Files tab.",
   dropNits: "Drop every unposted nit finding so it stays local.",
   fileInTour: "The flow tour passes through this file; such files come first.",
   findMatchCase: "Match case: capital and small letters count as different.",

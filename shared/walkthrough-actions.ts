@@ -20,12 +20,30 @@ export interface StoredPaneShares {
   stackedListShare?: number;
 }
 
+export interface CodeSymbolTarget {
+  path: string;
+  line: number;
+  endLine?: number;
+  preview: string;
+  kind: string;
+}
+
+export interface ResolveSymbolResult {
+  symbol: string;
+  targets: CodeSymbolTarget[];
+  /** Set when the symbol resolves to an external library or package outside the repository. */
+  external?: string;
+  /** Set when the clicked location is itself the only declaration found. */
+  alreadyAtDeclaration?: boolean;
+}
+
 /** What a review's or tour's view sends the code review plugin's host code, as `canvas.item-action`. */
 export type WalkthroughAction =
   | { kind: "recall" }
   | { kind: "remember-pane-shares"; shares: StoredPaneShares }
   | { kind: "leave-place"; place: PlaceInWalkthrough }
   | { kind: "read-file"; path: string }
+  | { kind: "resolve-symbol"; path: string; line: number; column: number; lineText?: string }
   | { kind: "open-in-editor"; path: string; line: number }
   | { kind: "update-finding"; findingId: string; decision?: FindingDecision; body?: string }
   | { kind: "update-answer"; answerId: string; decision?: FindingDecision; body?: string; resolve?: boolean }

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 import type { FindingDecision, GitHubCliProblem, PostAs } from "../shared/review.ts";
-import type { PlaceInWalkthrough } from "../shared/walkthrough-actions.ts";
+import type { PlaceInWalkthrough, ResolveSymbolResult } from "../shared/walkthrough-actions.ts";
 
 /** The review's list as a part of its width (or height when stacked), and the Flow tab's steps as a part of its height, with their setters. */
 export interface WalkthroughPaneShares {
@@ -28,6 +28,8 @@ export interface WalkthroughHost {
   reviewAgain(): void;
   /** The reviewed or toured version of a file, line by line. */
   readFile(path: string): Promise<string[]>;
+  /** Finds definition locations for the symbol at `path:line:column` across the reviewed commit or tour folder. */
+  resolveSymbol?(query: { path: string; line: number; column: number; lineText?: string }): Promise<ResolveSymbolResult>;
   checkGitHubCli(): Promise<GitHubCliProblem | null>;
   /** Sends the agent a question as the composer sends; false when it couldn't go. */
   ask(text: string): Promise<boolean>;

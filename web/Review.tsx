@@ -66,7 +66,22 @@ import {
 import { ReviewFindBar, useReviewFind } from "./ReviewFind.tsx";
 import { isMac, keyLabels, shortcutKeys } from "./shortcuts.ts";
 import { Splitter, type SplitAxis } from "./Splitter.tsx";
-import type { PlaceInWalkthrough, WalkthroughTab } from "../shared/walkthrough-actions.ts";
+import type { CodeSymbolTarget, PlaceInWalkthrough, WalkthroughTab } from "../shared/walkthrough-actions.ts";
+import {
+  activeCodeOf,
+  canGoBack,
+  canGoForward,
+  EMPTY_HISTORY,
+  jumpHistoryTo,
+  originTabOf,
+  pushCodeJump,
+  shortCodeLabel,
+  stepHistory,
+  symbolRuns,
+  type CodePlace,
+  type NavHistory,
+  type TabOrigin,
+} from "./code-navigation.ts";
 import { useWalkthroughHost, WalkthroughHostContext, type WalkthroughHost, type WalkthroughPaneShares } from "./walkthrough-host.ts";
 
 type WalkthroughItem = ReviewItem | TourItem;
@@ -177,11 +192,45 @@ function useAgentEdited(edit: Review["agentEdit"], part: string) {
   return flashing;
 }
 
-export function CodeText({ text, spans }: { text: string; spans: CodeSpan[] | undefined }) {
-  if (!spans) return <code className="code-text">{text || " "}</code>;
+interface SymbolJumpRequest {
+  path: string;
+  line: number;
+  column: number;
+  lineText: string;
+  anchorRect: DOMRect;
+}
+
+type JumpPopoverState =
+  | { kind: "choices"; symbol: string; targets: CodeSymbolTarget[]; sourcePath: string; sourceLine: number; x: number; y: number }
+  | { kind: "empty"; symbol: string; external?: string; alreadyAtDeclaration?: boolean; sourcePath: string; sourceLine: number; x: number; y: number };
+
+export function CodeText({ text, spans, navigable = false }: { text: string; spans: CodeSpan[] | undefined; navigable?: boolean }) {
+  if (!navigable) {
+    if (!spans) return <code className="code-text">{text || " "}</code>;
+    return (
+      <code className="code-text">
+        {spans.length === 0 ? " " : spans.map(({ text: piece, type }, index) => (type ? <span key={index} className={`token ${type}`}>{piece}</span> : piece))}
+      </code>
+    );
+  }
+  const runs = symbolRuns(text, spans);
   return (
     <code className="code-text">
-      {spans.length === 0 ? " " : spans.map(({ text: piece, type }, index) => (type ? <span key={index} className={`token ${type}`}>{piece}</span> : piece))}
+      {runs.length === 0
+        ? " "
+        : runs.map((run, index) =>
+            run.navigable ? (
+              <span key={index} className={run.type ? `token ${run.type} code-sym` : "code-sym"} data-col={run.column}>
+                {run.text}
+              </span>
+            ) : run.type ? (
+              <span key={index} className={`token ${run.type}`}>
+                {run.text}
+              </span>
+            ) : (
+              run.text
+            ),
+          )}
     </code>
   );
 }
@@ -193,6 +242,7 @@ function CodeBlock({
   anchored,
   selection,
   onSelect,
+  onJumpSymbol,
   after,
 }: {
   blockId: string;
@@ -201,6 +251,7 @@ function CodeBlock({
   anchored?: CodeAnchor;
   selection: LineSelection | null;
   onSelect: (selection: LineSelection) => void;
+  onJumpSymbol?: (request: SymbolJumpRequest) => void;
   after?: (row: DiffRow) => ReactNode;
 }) {
   const highlighted = useMemo(() => highlightRows(path, rows), [path, rows]);
@@ -210,8 +261,32 @@ function CodeBlock({
     const from = extend && ownSelection ? ownSelection.from : index;
     onSelect({ blockId, path, from, to: index, rows: rows.slice(Math.min(from, index), Math.max(from, index) + 1) });
   };
+  const isJumpModifier = (event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) =>
+    event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey;
+  const handleCodeMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onJumpSymbol || !isJumpModifier(event)) return;
+    if ((event.target as HTMLElement | null)?.closest(".code-sym")) event.preventDefault();
+  };
+  const handleCodeClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onJumpSymbol || !isJumpModifier(event)) return;
+    const symbolElement = (event.target as HTMLElement | null)?.closest<HTMLElement>(".code-sym");
+    if (!symbolElement) return;
+    const rowElement = symbolElement.closest<HTMLElement>("[data-row-index]");
+    if (!rowElement) return;
+    const row = rows[Number(rowElement.dataset.rowIndex)];
+    if (!row || row.kind === "elided") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onJumpSymbol({
+      path,
+      line: row.newLine ?? row.oldLine ?? 1,
+      column: Number(symbolElement.dataset.col ?? 0),
+      lineText: row.text,
+      anchorRect: symbolElement.getBoundingClientRect(),
+    });
+  };
   return (
-    <div className="code-block">
+    <div className="code-block" onMouseDown={handleCodeMouseDown} onClick={handleCodeClick}>
       {rows.map((row, index) => (
         <Fragment key={index}>
           {row.kind === "elided" ? (
@@ -223,6 +298,8 @@ function CodeBlock({
               className={["code-row", row.kind, anchored && isWithin(row.newLine, anchored) && "anchored", index >= first && index <= last && "selected"]
                 .filter(Boolean)
                 .join(" ")}
+              data-row-index={index}
+              data-line={row.newLine ?? undefined}
             >
               <button
                 type="button"
@@ -234,7 +311,7 @@ function CodeBlock({
                 {row.newLine ?? row.oldLine}
               </button>
               <span className="diff-marker">{marker(row)}</span>
-              <CodeText text={row.text} spans={highlighted?.[index]} />
+              <CodeText text={row.text} spans={highlighted?.[index]} navigable={Boolean(onJumpSymbol)} />
             </div>
           )}
           {after?.(row)}
@@ -302,6 +379,7 @@ function FindingCard({
   onEditingChange,
   selection,
   onSelect,
+  onJumpSymbol,
   onFocusFinding,
   onGoToCode,
   onAsk,
@@ -314,6 +392,7 @@ function FindingCard({
   onEditingChange: (editing: boolean) => void;
   selection: LineSelection | null;
   onSelect: (selection: LineSelection) => void;
+  onJumpSymbol?: (request: SymbolJumpRequest) => void;
   onFocusFinding?: () => void;
   onGoToCode?: () => void;
   onAsk: () => void;
@@ -367,6 +446,7 @@ function FindingCard({
           anchored={finding.at}
           selection={selection}
           onSelect={onSelect}
+          onJumpSymbol={onJumpSymbol}
         />
       )}
       <footer>
@@ -1063,6 +1143,7 @@ function FlowTour({
   onStep,
   selection,
   onSelect,
+  onJumpSymbol,
   onGoToCode,
   onFinding,
 }: {
@@ -1075,6 +1156,7 @@ function FlowTour({
   onStep: (index: number) => void;
   selection: LineSelection | null;
   onSelect: (selection: LineSelection) => void;
+  onJumpSymbol?: (request: SymbolJumpRequest) => void;
   onGoToCode: (anchor: CodeAnchor) => void;
   onFinding?: (id: string) => void;
 }) {
@@ -1149,6 +1231,7 @@ function FlowTour({
           anchored={step.at}
           selection={selection}
           onSelect={onSelect}
+          onJumpSymbol={onJumpSymbol}
         />
         <div className="flow-step-nav">
           <button type="button" disabled={stepIndex === 0} onClick={() => onStep(stepIndex - 1)}>
@@ -1440,6 +1523,7 @@ function FileDiff({
   hunkIndex,
   selection,
   onSelect,
+  onJumpSymbol,
   onRevealed,
 }: {
   itemId: string;
@@ -1450,6 +1534,7 @@ function FileDiff({
   hunkIndex: number;
   selection: LineSelection | null;
   onSelect: (selection: LineSelection) => void;
+  onJumpSymbol?: (request: SymbolJumpRequest) => void;
   onRevealed: () => void;
 }) {
   const host = useWalkthroughHost();
@@ -1496,7 +1581,7 @@ function FileDiff({
       {file.hunks.map((hunk, index) => (
         <div key={index} className={`hunk ${index === hunkIndex ? "current" : ""}`} data-hunk={index}>
           {gapRow(index, hunk.header || `line ${hunk.newStart}`)}
-          <CodeBlock blockId={`file-${file.path}-${index}`} path={file.path} rows={hunkRows[index]!} selection={selection} onSelect={onSelect} after={afterRow} />
+          <CodeBlock blockId={`file-${file.path}-${index}`} path={file.path} rows={hunkRows[index]!} selection={selection} onSelect={onSelect} onJumpSymbol={onJumpSymbol} after={afterRow} />
           {index === file.hunks.length - 1 && gapRow(lastGap, null)}
         </div>
       ))}
@@ -1590,6 +1675,322 @@ function useScrollIntoView(
 }
 
 
+/** Full-file view opened by jumping to a symbol or an unmodified anchor, with navigation breadcrumbs and diff marks when changed. */
+function CodeView({
+  itemId,
+  walk,
+  showsChanges,
+  place,
+  history,
+  selection,
+  onSelect,
+  onJumpSymbol,
+  onBack,
+  onForward,
+  onBreadcrumb,
+  onViewDiff,
+  onClose,
+  onLoadedLines,
+}: {
+  itemId: string;
+  walk: Walkthrough;
+  showsChanges: boolean;
+  place: CodePlace;
+  history: NavHistory;
+  selection: LineSelection | null;
+  onSelect: (selection: LineSelection) => void;
+  onJumpSymbol: (request: SymbolJumpRequest) => void;
+  onBack: () => void;
+  onForward: () => void;
+  onBreadcrumb: (index: number) => void;
+  onViewDiff: (path: string) => void;
+  onClose: () => void;
+  onLoadedLines: (lines: string[] | null) => void;
+}) {
+  const host = useWalkthroughHost();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [loaded, setLoaded] = useState<{ path: string; lines: string[] } | null>(null);
+  const [error, setError] = useState<{ path: string; message: string } | null>(null);
+  const lines = loaded?.path === place.path ? loaded.lines : null;
+  const loadError = error?.path === place.path ? error.message : null;
+  const modifiedFile = fileOf(walk, place.path);
+
+  useEffect(() => {
+    let cancelled = false;
+    onLoadedLines(null);
+    reviewedFile(itemId, place.path, host.readFile).then(
+      (result) => {
+        if (cancelled) return;
+        setLoaded({ path: place.path, lines: result });
+        setError(null);
+        onLoadedLines(result);
+      },
+      (failure) => {
+        if (cancelled) return;
+        setError({ path: place.path, message: failure instanceof Error ? failure.message : String(failure) });
+        onLoadedLines(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [itemId, place.path]);
+
+  const rows = useMemo(() => (lines ? excerptRows(modifiedFile, { startLine: 1, lines }) : null), [modifiedFile, lines]);
+  const anchored = useMemo<CodeAnchor>(() => ({ path: place.path, line: place.line, endLine: place.endLine ?? place.line }), [place.path, place.line, place.endLine]);
+
+  useLayoutEffect(() => {
+    if (!rows) return;
+    const scroller = bodyRef.current;
+    const targetRow = scroller?.querySelector<HTMLElement>(`[data-line="${place.line}"]`);
+    if (!scroller || !targetRow) return;
+    const rowBox = targetRow.getBoundingClientRect();
+    const scrollerBox = scroller.getBoundingClientRect();
+    scroller.scrollTop += rowBox.top - scrollerBox.top - (scroller.clientHeight - rowBox.height) / 2;
+  }, [rows, place.path, place.line]);
+
+  const trail = history.entries.slice(0, history.index + 1);
+  const collapsed = trail.length > 5;
+  const visibleCrumbs: ({ index: number; ellipsis?: false } | { ellipsis: true })[] = collapsed
+    ? [{ index: 0 }, { ellipsis: true }, { index: trail.length - 3 }, { index: trail.length - 2 }, { index: trail.length - 1 }]
+    : trail.map((_, index) => ({ index }));
+  const slash = place.path.lastIndexOf("/");
+
+  return (
+    <section className="code-view" aria-label={`Code: ${place.path}`}>
+      <div className="code-nav-bar">
+        <div className="code-nav-buttons">
+          <button type="button" className="icon code-nav-step" aria-label="Back" data-hint={hints.codeNavBack} disabled={!canGoBack(history)} onClick={onBack}>
+            ←
+          </button>
+          <button type="button" className="icon code-nav-step" aria-label="Forward" data-hint={hints.codeNavForward} disabled={!canGoForward(history)} onClick={onForward}>
+            →
+          </button>
+        </div>
+        <nav className="code-breadcrumbs" aria-label="Code navigation">
+          {visibleCrumbs.map((crumb, crumbPos) => {
+            if (crumb.ellipsis) {
+              return (
+                <Fragment key="ellipsis">
+                  <span className="code-crumb-sep" aria-hidden="true">
+                    ›
+                  </span>
+                  <span className="code-crumb-ellipsis">…</span>
+                </Fragment>
+              );
+            }
+            const entry = trail[crumb.index]!;
+            const isCurrent = crumb.index === history.index;
+            const label = entry.kind === "tab" ? entry.label : shortCodeLabel(entry);
+            const title = entry.kind === "tab" ? entry.label : `${entry.path}:${entry.line}`;
+            return (
+              <Fragment key={crumb.index}>
+                {crumbPos > 0 && (
+                  <span className="code-crumb-sep" aria-hidden="true">
+                    ›
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={`code-crumb${isCurrent ? " current" : ""}`}
+                  aria-current={isCurrent ? "location" : undefined}
+                  title={title}
+                  onClick={() => !isCurrent && onBreadcrumb(crumb.index)}
+                >
+                  {label}
+                </button>
+              </Fragment>
+            );
+          })}
+        </nav>
+        <span className="spacer" />
+        <div className="code-nav-actions">
+          {modifiedFile ? (
+            <>
+              <span className={`change change-${modifiedFile.change}`}>{changeLetters[modifiedFile.change]}</span>
+              <span className="added-count">+{modifiedFile.added}</span>
+              <span className="removed-count">−{modifiedFile.removed}</span>
+              <button type="button" className="link" data-hint={hints.codeNavViewDiff} onClick={() => onViewDiff(place.path)}>
+                View diff
+              </button>
+            </>
+          ) : (
+            showsChanges && <span className="unmodified-badge">Unmodified</span>
+          )}
+          <button type="button" className="link" onClick={() => host.openInEditor(place.path, place.line)}>
+            {host.openInLabel}
+          </button>
+          <button type="button" className="icon code-nav-close" aria-label="Close code view" data-hint={hints.codeNavClose} onClick={onClose}>
+            ×
+          </button>
+        </div>
+      </div>
+      <div className="code-view-path" title={`${place.path}:${place.line}`}>
+        {slash >= 0 && <span className="file-directory">{place.path.slice(0, slash + 1)}</span>}
+        <span className="code-view-filename">{place.path.slice(slash + 1)}</span>
+        <span className="code-view-line">:{place.endLine && place.endLine > place.line ? `${place.line}-${place.endLine}` : place.line}</span>
+      </div>
+      <div ref={bodyRef} className="review-main code-view-body">
+        {loadError ? (
+          <p className="review-empty">{loadError}</p>
+        ) : rows ? (
+          <CodeBlock
+            blockId={`code-${place.path}`}
+            path={place.path}
+            rows={rows}
+            anchored={anchored}
+            selection={selection}
+            onSelect={onSelect}
+            onJumpSymbol={onJumpSymbol}
+          />
+        ) : (
+          <p className="review-empty">Loading {place.path}…</p>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Disambiguation menu for multiple symbol definitions, or an external/not-found notice right beside the clicked token. */
+function SymbolJumpPopover({
+  state,
+  onPick,
+  onClose,
+}: {
+  state: JumpPopoverState;
+  onPick: (target: CodeSymbolTarget) => void;
+  onClose: () => void;
+}) {
+  const host = useWalkthroughHost();
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    setActiveIndex(0);
+    if (state.kind === "choices" && frameMayTakeFocus()) popoverRef.current?.focus({ preventScroll: true });
+  }, [state]);
+
+  useEffect(() => {
+    if (state.kind !== "choices") return;
+    popoverRef.current?.querySelector<HTMLElement>(".symbol-popover-list button.active")?.scrollIntoView({ block: "nearest" });
+  }, [activeIndex, state]);
+
+  useEffect(() => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) onClose();
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [onClose]);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (state.kind !== "choices") return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex((index) => (index + 1) % state.targets.length);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      setActiveIndex((index) => (index - 1 + state.targets.length) % state.targets.length);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const target = state.targets[activeIndex];
+      if (target) onPick(target);
+    }
+  };
+
+  return (
+    <div
+      ref={popoverRef}
+      className={`symbol-popover${state.kind === "empty" ? " empty" : ""}`}
+      role="dialog"
+      aria-label={state.kind === "choices" ? `Definitions of ${state.symbol}` : `Symbol ${state.symbol}`}
+      tabIndex={-1}
+      style={{ left: `${state.x}px`, top: `${state.y}px` }}
+      onKeyDown={onKeyDown}
+    >
+      {state.kind === "choices" ? (
+        <>
+          <div className="symbol-popover-header">
+            <span>
+              Definitions of <code>{state.symbol}</code>
+            </span>
+            <span className="symbol-popover-count">{state.targets.length}</span>
+          </div>
+          <ol className="symbol-popover-list" role="listbox">
+            {state.targets.map((target, index) => {
+              const slash = target.path.lastIndexOf("/");
+              return (
+                <li key={`${target.path}:${target.line}`} role="option" aria-selected={index === activeIndex}>
+                  <button
+                    type="button"
+                    className={index === activeIndex ? "active" : ""}
+                    onMouseEnter={() => setActiveIndex(index)}
+                    onClick={() => onPick(target)}
+                  >
+                    <span className="symbol-target-head">
+                      <span className="symbol-target-path">
+                        {slash >= 0 && <span className="file-directory">{target.path.slice(0, slash + 1)}</span>}
+                        <span className="symbol-target-file">{target.path.slice(slash + 1)}</span>
+                        <span className="symbol-target-line">:{target.line}</span>
+                      </span>
+                      <span className="symbol-target-kind">{target.kind}</span>
+                    </span>
+                    <code className="symbol-target-preview">{target.preview}</code>
+                  </button>
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      ) : (
+        <div className="symbol-popover-empty">
+          <div className="symbol-popover-message">
+            {state.external ? (
+              <>
+                <strong>External symbol</strong> (<code>{state.external}</code>) — not in this repository.
+              </>
+            ) : state.alreadyAtDeclaration ? (
+              <>
+                Already at the declaration of <code>{state.symbol}</code>.
+              </>
+            ) : (
+              <>
+                No definition found for <code>{state.symbol}</code>.
+              </>
+            )}
+          </div>
+          <div className="symbol-popover-empty-actions">
+            {!state.alreadyAtDeclaration && (
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  host.openInEditor(state.sourcePath, state.sourceLine);
+                  onClose();
+                }}
+              >
+                {host.openInLabel}
+              </button>
+            )}
+            <button type="button" className="icon" aria-label="Dismiss" onClick={onClose}>
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /**
  * A review or a tour as a guided read: the agent's summary, a tour of the code flow and the diff; a review adds the
  * findings on their lines, to keep, drop, edit and post. Keys: 1-5 tabs, ←/→ tour steps, j/k changes, n/p findings,
@@ -1632,6 +2033,12 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   const [findingsFilter, setFindingsFilter] = useState<FindingsFilter>("all");
   const [editingFindingId, setEditingFindingId] = useState<string | null>(null);
   const [shownAgentEdits] = useState(() => ({ openedWith: review?.agentEdit?.at, flashed: new Map<string, number>() }));
+  const [navHistory, setNavHistory] = useState<NavHistory>(EMPTY_HISTORY);
+  const [navModifierHeld, setNavModifierHeld] = useState(false);
+  const [jumpPopover, setJumpPopover] = useState<JumpPopoverState | null>(null);
+  const jumpRequestId = useRef(0);
+  const activeCodeLines = useRef<string[] | null>(null);
+  const activeCode = activeCodeOf(navHistory);
   const fullscreen = host.fullscreen;
   const file = files.find((each) => each.path === path) ?? files[0];
   const finding = findings.find(({ id }) => id === findingId);
@@ -1646,7 +2053,24 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     evictStaleReviewCaches(item.id);
     setFindingsFilter("all");
     setEditingFindingId(null);
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
   }, [item.id]);
+
+  useEffect(() => {
+    const holdsJumpModifier = (event: globalThis.KeyboardEvent) =>
+      event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey;
+    const onKey = (event: globalThis.KeyboardEvent) => setNavModifierHeld(holdsJumpModifier(event));
+    const clear = () => setNavModifierHeld(false);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keyup", onKey);
+    window.addEventListener("blur", clear);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keyup", onKey);
+      window.removeEventListener("blur", clear);
+    };
+  }, []);
 
   useEffect(() => {
     const typingElsewhere = isTextField(document.activeElement ?? document.body) && !document.activeElement?.closest("[inert]");
@@ -1656,17 +2080,19 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     host.leavePlace({ tab, stepIndex: chosenStep, path, hunkIndex, findingId, answerId, scrolled });
   }, [tab, chosenStep, path, hunkIndex, findingId, answerId]);
   useEffect(() => {
+    if (activeCode) return;
     const view = root.current;
     const rememberScroll = ({ target }: Event) => {
       if (target instanceof HTMLElement && target !== view) (scrolled[tab] ??= {})[target.className] = target.scrollTop;
     };
     view?.addEventListener("scroll", rememberScroll, { capture: true, passive: true });
     return () => view?.removeEventListener("scroll", rememberScroll, { capture: true });
-  }, [tab]);
+  }, [tab, activeCode !== null]);
   // A tab the user switches back to shows where they left it; a jump to a place in a tab shows that place.
   const reopening = useRef(true);
   const justRestored = useRef(false);
   useLayoutEffect(() => {
+    if (activeCode) return;
     const saved = reopening.current ? scrolled[tab] : undefined;
     reopening.current = false;
     justRestored.current = saved !== undefined && Object.keys(saved).length > 0;
@@ -1674,32 +2100,145 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
       const part = root.current?.querySelector(`[class="${className}"]`);
       if (part) part.scrollTop = top;
     });
-  }, [tab]);
+  }, [tab, activeCode !== null]);
   const keepsPlaceLeft = { exceptOnOpening: placeLeft !== undefined, justRestored };
   const scrolledByFind = useRef(false);
-  useScrollIntoView(root, tab === "files" ? `[data-hunk="${hunkIndex}"]` : null, `${tab} ${file?.path} ${hunkIndex}`, { ...keepsPlaceLeft, scrolledByFind });
-  useScrollIntoView(root, findingId && (tab === "files" || tab === "findings") ? `[data-finding-id="${findingId}"]` : null, undefined, keepsPlaceLeft);
-  useScrollIntoView(root, answerId && tab === "conversations" ? `[data-answer-id="${answerId}"]` : null, undefined, keepsPlaceLeft);
+  useScrollIntoView(root, !activeCode && tab === "files" ? `[data-hunk="${hunkIndex}"]` : null, `${activeCode !== null} ${tab} ${file?.path} ${hunkIndex}`, {
+    ...keepsPlaceLeft,
+    scrolledByFind,
+  });
+  useScrollIntoView(root, !activeCode && findingId && (tab === "files" || tab === "findings") ? `[data-finding-id="${findingId}"]` : null, undefined, keepsPlaceLeft);
+  useScrollIntoView(root, !activeCode && answerId && tab === "conversations" ? `[data-answer-id="${answerId}"]` : null, undefined, keepsPlaceLeft);
   useEffect(() => {
     justRestored.current = false;
-  }, [tab]);
+  }, [tab, activeCode !== null]);
+
+  const currentTabOrigin = (): TabOrigin => {
+    if (tab === "flow" && walk.flow[stepIndex]) {
+      return { kind: "tab", tab, stepIndex, path, hunkIndex, findingId, label: `Step ${stepIndex + 1}: ${walk.flow[stepIndex]!.title}` };
+    }
+    if (tab === "files" && file) {
+      return { kind: "tab", tab, stepIndex, path: file.path, hunkIndex, findingId, label: file.path.split("/").at(-1) ?? file.path };
+    }
+    if (tab === "findings" && finding) {
+      const num = findingNumber(finding.id);
+      return { kind: "tab", tab, stepIndex, path, hunkIndex, findingId: finding.id, label: num > 0 ? `Finding #${num}` : finding.title };
+    }
+    return { kind: "tab", tab, stepIndex, path, hunkIndex, findingId, label: tabs.find((each) => each.id === tab)?.label ?? "Back" };
+  };
+
+  const restoreOrigin = (origin: TabOrigin) => {
+    reopening.current = true;
+    setTab(origin.tab);
+    setStepIndex(origin.stepIndex);
+    setPath(origin.path);
+    setHunkIndex(origin.hunkIndex);
+    setFindingId(origin.findingId);
+  };
+
+  const applyHistory = (next: NavHistory) => {
+    setNavHistory(next);
+    setSelection(null);
+    setJumpPopover(null);
+    const entry = next.index >= 0 ? next.entries[next.index] : undefined;
+    if (entry?.kind === "tab") restoreOrigin(entry);
+    root.current?.focus({ preventScroll: true });
+  };
+
+  const openCodePlace = (target: CodePlace) => {
+    setSelection(null);
+    setJumpPopover(null);
+    setSentNote(null);
+    setNavHistory((current) => pushCodeJump(current, currentTabOrigin(), target));
+    root.current?.focus({ preventScroll: true });
+  };
+
+  const closeCodeView = () => {
+    const origin = originTabOf(navHistory);
+    setNavHistory(EMPTY_HISTORY);
+    setSelection(null);
+    setJumpPopover(null);
+    if (origin) restoreOrigin(origin);
+    root.current?.focus({ preventScroll: true });
+  };
+
+  const popoverPosition = (anchorRect: DOMRect, estimatedHeight: number) => {
+    const container = root.current?.getBoundingClientRect();
+    if (!container) return { x: 16, y: 48 };
+    const popoverWidth = Math.min(440, Math.max(240, container.width - 16));
+    const x = Math.max(8, Math.min(anchorRect.left - container.left, container.width - popoverWidth - 8));
+    const below = anchorRect.bottom - container.top + 6;
+    const fitsBelow = below + estimatedHeight <= container.height - 8;
+    const above = anchorRect.top - container.top - estimatedHeight - 6;
+    const y = fitsBelow || above < 8 ? Math.max(8, Math.min(below, container.height - 80)) : above;
+    return { x, y };
+  };
+
+  const jumpToSymbol = async (request: SymbolJumpRequest) => {
+    if (!host.resolveSymbol) return;
+    const id = ++jumpRequestId.current;
+    setJumpPopover(null);
+    try {
+      const result = await host.resolveSymbol({ path: request.path, line: request.line, column: request.column, lineText: request.lineText });
+      if (jumpRequestId.current !== id || !result.symbol) return;
+      if (result.targets.length === 1) {
+        const only = result.targets[0]!;
+        openCodePlace({ kind: "code", path: only.path, line: only.line, endLine: only.endLine, symbol: result.symbol });
+        return;
+      }
+      if (result.targets.length > 1) {
+        const estimatedHeight = Math.min(320, 44 + result.targets.length * 52);
+        const { x, y } = popoverPosition(request.anchorRect, estimatedHeight);
+        setJumpPopover({ kind: "choices", symbol: result.symbol, targets: result.targets, sourcePath: request.path, sourceLine: request.line, x, y });
+        return;
+      }
+      const { x, y } = popoverPosition(request.anchorRect, 80);
+      setJumpPopover({
+        kind: "empty",
+        symbol: result.symbol,
+        external: result.external,
+        alreadyAtDeclaration: result.alreadyAtDeclaration,
+        sourcePath: request.path,
+        sourceLine: request.line,
+        x,
+        y,
+      });
+    } catch (failure) {
+      if (jumpRequestId.current !== id) return;
+      const { x, y } = popoverPosition(request.anchorRect, 80);
+      setJumpPopover({
+        kind: "empty",
+        symbol: failure instanceof Error ? failure.message : String(failure),
+        sourcePath: request.path,
+        sourceLine: request.line,
+        x,
+        y,
+      });
+    }
+  };
 
   const reopenTab = (id: Tab) => {
-    reopening.current = id !== tab;
+    reopening.current = id !== tab || activeCode !== null;
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
     setTab(id);
   };
   const showFile = (nextPath: string, nextHunk = 0) => {
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
     setTab("files");
     setPath(nextPath);
     setHunkIndex(nextHunk);
   };
   const goToCode = (anchor: CodeAnchor) => {
     const target = fileOf(walk, anchor.path);
-    if (!target) return host.openInEditor(anchor.path, anchor.line);
+    if (!target) return openCodePlace({ kind: "code", path: anchor.path, line: anchor.line, endLine: anchor.endLine });
     const hunk = target.hunks.findIndex((each) => each.rows.some((row) => isWithin(row.newLine, anchor)));
     showFile(anchor.path, Math.max(0, hunk));
   };
   const showFinding = (id: string, where: "files" | "findings") => {
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
     setFindingId(id);
     const target = findings.find((each) => each.id === id);
     if (where === "files" && target && fileOf(walk, target.at.path)) goToCode(target.at);
@@ -1721,6 +2260,8 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     }
   };
   const jumpToPost = () => {
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
     if (tab !== "overview" && tab !== "findings" && tab !== "conversations") {
       setTab(findings.length > 0 || answers.length === 0 ? "findings" : "conversations");
     }
@@ -1749,6 +2290,8 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     if (nextFile) showFile(nextFile.path, step === 1 ? 0 : nextFile.hunks.length - 1);
   };
   const showStep = (index: number) => {
+    setNavHistory(EMPTY_HISTORY);
+    setJumpPopover(null);
     setStepIndex(index);
     setTab("flow");
     root.current?.focus({ preventScroll: true });
@@ -1760,10 +2303,10 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     rowsShownOf: (shownFile) => hunkRowsShown(shownFile, shownContexts.get(`${item.id}:${shownFile.path}`) ?? null),
     openPath: file?.path ?? null,
     linesRevealed,
-    showing: tab === "files",
+    showing: !activeCode && tab === "files",
     root,
     onOpen: (nextPath, nextHunk) => {
-      if (tab === "files" && nextPath === file?.path && nextHunk === hunkIndex) return;
+      if (!activeCode && tab === "files" && nextPath === file?.path && nextHunk === hunkIndex) return;
       scrolledByFind.current = true;
       showFile(nextPath, nextHunk);
     },
@@ -1775,6 +2318,20 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
 
   const currentPlace = (): AskingAbout | null => {
     if (selection) return selection;
+    if (activeCode) {
+      const loaded = activeCodeLines.current;
+      const start = activeCode.line;
+      const end = activeCode.endLine ?? activeCode.line;
+      const rows: DiffRow[] = loaded
+        ? Array.from({ length: Math.max(1, end - start + 1) }, (_, offset) => ({
+            kind: "context" as const,
+            oldLine: null,
+            newLine: start + offset,
+            text: loaded[start + offset - 1] ?? "",
+          }))
+        : [{ kind: "context", oldLine: null, newLine: start, text: "" }];
+      return { path: activeCode.path, rows };
+    }
     if (tab === "flow" && walk.flow[stepIndex]) {
       const step = walk.flow[stepIndex]!;
       return { path: step.at.path, rows: excerptRows(fileOf(walk, step.at.path), step.excerpt).filter((row) => row.kind === "elided" || isWithin(row.newLine, step.at)) };
@@ -1813,12 +2370,14 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   };
 
   const keyActions: Record<string, () => void> = {
-    ArrowLeft: () => tab === "flow" && stepTour(-1),
-    ArrowRight: () => tab === "flow" && stepTour(1),
-    j: () => (tab === "findings" ? stepFinding(1) : stepHunk(1)),
-    k: () => (tab === "findings" ? stepFinding(-1) : stepHunk(-1)),
-    n: () => stepFinding(1),
-    p: () => stepFinding(-1),
+    ArrowLeft: () => !activeCode && tab === "flow" && stepTour(-1),
+    ArrowRight: () => !activeCode && tab === "flow" && stepTour(1),
+    "[": () => canGoBack(navHistory) && applyHistory(stepHistory(navHistory, -1)),
+    "]": () => canGoForward(navHistory) && applyHistory(stepHistory(navHistory, 1)),
+    j: () => !activeCode && (tab === "findings" ? stepFinding(1) : stepHunk(1)),
+    k: () => !activeCode && (tab === "findings" ? stepFinding(-1) : stepHunk(-1)),
+    n: () => !activeCode && stepFinding(1),
+    p: () => !activeCode && stepFinding(-1),
     f: () => {
       if (!showsChanges) return;
       reopenTab("files");
@@ -1826,17 +2385,48 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     },
     o: openCurrentPlace,
     a: askAboutCurrentPlace,
-    x: toggleSelectedFindingDecision,
-    e: editSelectedFinding,
+    x: () => !activeCode && toggleSelectedFindingDecision(),
+    e: () => !activeCode && editSelectedFinding(),
     ...Object.fromEntries(shownTabs.map(({ id, key }) => [key, () => reopenTab(id)])),
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.metaKey || event.ctrlKey || event.altKey || isTextField(event.target)) return;
-    if (event.key === "Escape" && (selection || sentNote)) {
+    if (isTextField(event.target)) return;
+    const isBackShortcut =
+      (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "[") ||
+      (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft") ||
+      (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft");
+    const isForwardShortcut =
+      (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "]") ||
+      (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight") ||
+      (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight");
+    if (isBackShortcut && canGoBack(navHistory)) {
       event.preventDefault();
-      setSelection(null);
-      setSentNote(null);
+      applyHistory(stepHistory(navHistory, -1));
       return;
+    }
+    if (isForwardShortcut && canGoForward(navHistory)) {
+      event.preventDefault();
+      applyHistory(stepHistory(navHistory, 1));
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "Escape") {
+      if (jumpPopover) {
+        event.preventDefault();
+        setJumpPopover(null);
+        return;
+      }
+      if (selection || sentNote) {
+        event.preventDefault();
+        setSelection(null);
+        setSentNote(null);
+        return;
+      }
+      if (activeCode) {
+        event.preventDefault();
+        closeCodeView();
+        return;
+      }
     }
     const action = keyActions[event.key];
     if (!action) return;
@@ -1861,13 +2451,24 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
         ? `Review & post (${readyToPostCount})`
         : "Review & post";
 
+  const { primary } = keyLabels();
+  const canJumpSymbols = Boolean(host.resolveSymbol);
+
   return (
     <ShownAgentEdits.Provider value={shownAgentEdits}>
-      <div className="review" ref={root} tabIndex={-1} onKeyDown={onKeyDown}>
+      <div className={`review${navModifierHeld && canJumpSymbols ? " code-nav-ready" : ""}`} ref={root} tabIndex={-1} onKeyDown={onKeyDown}>
         <div className="review-bar">
           <div className="review-tabs" role="tablist" aria-label={reviewItem ? "Review" : "Tour"}>
             {shownTabs.map(({ id, label, key }) => (
-              <button key={id} type="button" role="tab" aria-selected={tab === id} className={tab === id ? "selected" : ""} data-shortcut={key} onClick={() => reopenTab(id)}>
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={!activeCode && tab === id}
+                className={!activeCode && tab === id ? "selected" : ""}
+                data-shortcut={key}
+                onClick={() => reopenTab(id)}
+              >
                 {label}
                 {id === "flow" && <span className="tab-count">{walk.flow.length}</span>}
                 {id === "files" && <span className="tab-count">{walk.files.length}</span>}
@@ -1914,132 +2515,168 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
             </button>
           )}
         </div>
-        {tab === "files" && find.query !== null && <ReviewFindBar find={find} />}
+        {!activeCode && tab === "files" && find.query !== null && <ReviewFindBar find={find} />}
         <div className="review-body">
-          {tab === "overview" && reviewItem && (
-            <Overview
-              item={reviewItem}
-              onStep={showStep}
-              onFinding={(id) => showFinding(id, "findings")}
-              onAnswer={(id) => {
-                setAnswerId(id);
-                setTab("conversations");
-              }}
-            />
-          )}
-          {tab === "overview" && !isReviewItem(item) && <TourOverview tour={item.tour} onStep={showStep} />}
-          {tab === "flow" && (
-            <FlowTour
+          {activeCode ? (
+            <CodeView
               itemId={item.id}
               walk={walk}
-              findings={findings}
-              shares={paneShares}
-              agentEdit={review?.agentEdit}
-              stepIndex={stepIndex}
-              onStep={setStepIndex}
+              showsChanges={showsChanges}
+              place={activeCode}
+              history={navHistory}
               selection={selection}
               onSelect={select}
-              onGoToCode={goToCode}
-              onFinding={reviewItem ? (id) => showFinding(id, "findings") : undefined}
+              onJumpSymbol={(request) => void jumpToSymbol(request)}
+              onBack={() => applyHistory(stepHistory(navHistory, -1))}
+              onForward={() => applyHistory(stepHistory(navHistory, 1))}
+              onBreadcrumb={(index) => applyHistory(jumpHistoryTo(navHistory, index))}
+              onViewDiff={(diffPath) => showFile(diffPath)}
+              onClose={closeCodeView}
+              onLoadedLines={(loaded) => {
+                activeCodeLines.current = loaded;
+              }}
             />
-          )}
-          {tab === "files" && (
-            <ReviewSplit className="files-view" shares={paneShares}>
-              <FileList
-                files={files}
-                walk={walk}
-                findings={findings}
-                path={file?.path ?? null}
-                onPath={(next) => showFile(next)}
-                filterField={filterField}
-                matchCounts={find.matchCounts}
-              />
-              {file ? (
-                <FileDiff
-                  key={file.path}
+          ) : (
+            <>
+              {tab === "overview" && reviewItem && (
+                <Overview
+                  item={reviewItem}
+                  onStep={showStep}
+                  onFinding={(id) => showFinding(id, "findings")}
+                  onAnswer={(id) => {
+                    setAnswerId(id);
+                    setTab("conversations");
+                  }}
+                />
+              )}
+              {tab === "overview" && !isReviewItem(item) && <TourOverview tour={item.tour} onStep={showStep} />}
+              {tab === "flow" && (
+                <FlowTour
                   itemId={item.id}
                   walk={walk}
                   findings={findings}
-                  findingCard={(target) =>
-                    reviewItem && (
-                      <FindingCard
-                        key={target.id}
-                        item={reviewItem}
-                        finding={target}
-                        selected={target.id === findingId}
-                        showsCode={false}
-                        editing={editingFindingId === target.id}
-                        onEditingChange={(on) => setEditingFindingId(on ? target.id : null)}
-                        selection={selection}
-                        onSelect={select}
-                        onFocusFinding={() => setFindingId(target.id)}
-                        onAsk={() => setAsking(placeOfFinding(target))}
-                      />
-                    )
-                  }
-                  file={file}
-                  hunkIndex={hunkIndex}
+                  shares={paneShares}
+                  agentEdit={review?.agentEdit}
+                  stepIndex={stepIndex}
+                  onStep={setStepIndex}
                   selection={selection}
                   onSelect={select}
-                  onRevealed={noteLinesRevealed}
+                  onJumpSymbol={canJumpSymbols ? (request) => void jumpToSymbol(request) : undefined}
+                  onGoToCode={goToCode}
+                  onFinding={reviewItem ? (id) => showFinding(id, "findings") : undefined}
                 />
-              ) : (
-                <p className="review-empty">No files changed.</p>
               )}
-            </ReviewSplit>
-          )}
-          {tab === "findings" && reviewItem && (
-            <div className="findings-view">
-              {findings.length === 0 ? (
-                <p className="review-empty">The agent found nothing to comment on.</p>
-              ) : (
-                <>
-                  <FindingsToolbar
+              {tab === "files" && (
+                <ReviewSplit className="files-view" shares={paneShares}>
+                  <FileList
+                    files={files}
+                    walk={walk}
                     findings={findings}
-                    filter={findingsFilter}
-                    onFilter={setFindingsFilter}
-                    onKeepAll={() => bulkTriage("keep-all")}
-                    onDropNits={() => bulkTriage("drop-nits")}
+                    path={file?.path ?? null}
+                    onPath={(next) => showFile(next)}
+                    filterField={filterField}
+                    matchCounts={find.matchCounts}
                   />
-                  {visibleFindings.length === 0 ? (
-                    <div className="findings-filter-empty">
-                      <p>No findings match this filter.</p>
-                      <button type="button" className="card-action" onClick={() => setFindingsFilter("all")}>
-                        Show all findings
-                      </button>
-                    </div>
+                  {file ? (
+                    <FileDiff
+                      key={file.path}
+                      itemId={item.id}
+                      walk={walk}
+                      findings={findings}
+                      findingCard={(target) =>
+                        reviewItem && (
+                          <FindingCard
+                            key={target.id}
+                            item={reviewItem}
+                            finding={target}
+                            selected={target.id === findingId}
+                            showsCode={false}
+                            editing={editingFindingId === target.id}
+                            onEditingChange={(on) => setEditingFindingId(on ? target.id : null)}
+                            selection={selection}
+                            onSelect={select}
+                            onFocusFinding={() => setFindingId(target.id)}
+                            onAsk={() => setAsking(placeOfFinding(target))}
+                          />
+                        )
+                      }
+                      file={file}
+                      hunkIndex={hunkIndex}
+                      selection={selection}
+                      onSelect={select}
+                      onJumpSymbol={canJumpSymbols ? (request) => void jumpToSymbol(request) : undefined}
+                      onRevealed={noteLinesRevealed}
+                    />
                   ) : (
-                    visibleFindings.map((each) => (
-                      <FindingCard
-                        key={each.id}
-                        item={reviewItem}
-                        finding={each}
-                        selected={each.id === findingId}
-                        showsCode
-                        editing={editingFindingId === each.id}
-                        onEditingChange={(on) => setEditingFindingId(on ? each.id : null)}
-                        selection={selection}
-                        onSelect={select}
-                        onFocusFinding={() => setFindingId(each.id)}
-                        onGoToCode={() => goToCode(each.at)}
-                        onAsk={() => setAsking(placeOfFinding(each))}
-                      />
-                    ))
+                    <p className="review-empty">No files changed.</p>
                   )}
-                </>
+                </ReviewSplit>
               )}
-              <PostPanel key={reviewItem.id} item={reviewItem} />
-            </div>
-          )}
-          {tab === "conversations" && reviewItem && (
-            <div className="findings-view">
-              {answers.map((each) => (
-                <AnswerCard key={each.id} item={reviewItem} answer={each} selected={each.id === answerId} />
-              ))}
-              <PostPanel key={reviewItem.id} item={reviewItem} />
-            </div>
+              {tab === "findings" && reviewItem && (
+                <div className="findings-view">
+                  {findings.length === 0 ? (
+                    <p className="review-empty">The agent found nothing to comment on.</p>
+                  ) : (
+                    <>
+                      <FindingsToolbar
+                        findings={findings}
+                        filter={findingsFilter}
+                        onFilter={setFindingsFilter}
+                        onKeepAll={() => bulkTriage("keep-all")}
+                        onDropNits={() => bulkTriage("drop-nits")}
+                      />
+                      {visibleFindings.length === 0 ? (
+                        <div className="findings-filter-empty">
+                          <p>No findings match this filter.</p>
+                          <button type="button" className="card-action" onClick={() => setFindingsFilter("all")}>
+                            Show all findings
+                          </button>
+                        </div>
+                      ) : (
+                        visibleFindings.map((each) => (
+                          <FindingCard
+                            key={each.id}
+                            item={reviewItem}
+                            finding={each}
+                            selected={each.id === findingId}
+                            showsCode
+                            editing={editingFindingId === each.id}
+                            onEditingChange={(on) => setEditingFindingId(on ? each.id : null)}
+                            selection={selection}
+                            onSelect={select}
+                            onJumpSymbol={canJumpSymbols ? (request) => void jumpToSymbol(request) : undefined}
+                            onFocusFinding={() => setFindingId(each.id)}
+                            onGoToCode={() => goToCode(each.at)}
+                            onAsk={() => setAsking(placeOfFinding(each))}
+                          />
+                        ))
+                      )}
+                    </>
+                  )}
+                  <PostPanel key={reviewItem.id} item={reviewItem} />
+                </div>
+              )}
+              {tab === "conversations" && reviewItem && (
+                <div className="findings-view">
+                  {answers.map((each) => (
+                    <AnswerCard key={each.id} item={reviewItem} answer={each} selected={each.id === answerId} />
+                  ))}
+                  <PostPanel key={reviewItem.id} item={reviewItem} />
+                </div>
+              )}
+            </>
           )}
         </div>
+        {jumpPopover && (
+          <SymbolJumpPopover
+            state={jumpPopover}
+            onPick={(target) => openCodePlace({ kind: "code", path: target.path, line: target.line, endLine: target.endLine, symbol: jumpPopover.symbol })}
+            onClose={() => {
+              setJumpPopover(null);
+              root.current?.focus({ preventScroll: true });
+            }}
+          />
+        )}
         {asking && (
           <AskAboutLines
             label={askingLabel(asking)}
@@ -2063,41 +2700,50 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
         )}
         <footer className="review-keys" aria-hidden="true">
           <kbd>1</kbd>–<kbd>{shownTabs.length}</kbd> tabs
-          {tab === "overview" && (
+          {activeCode ? (
             <>
               {" · "}
-              {reviewItem ? "click any step or finding to jump" : "click any step to start the tour"}
+              <kbd>{primary}click</kbd> jump to definition · <kbd>[</kbd>/<kbd>]</kbd> back/forward · click line numbers (⇧ to extend), then <kbd>a</kbd> ask or <kbd>o</kbd> open · <kbd>Esc</kbd> close
             </>
-          )}
-          {tab === "flow" && (
+          ) : (
             <>
-              {" · "}
-              <kbd>←</kbd>/<kbd>→</kbd> steps · click line numbers (⇧ to extend), then <kbd>a</kbd> ask or <kbd>o</kbd> open
-            </>
-          )}
-          {tab === "files" && (
-            <>
-              {" · "}
-              <kbd>j</kbd>/<kbd>k</kbd> changes · <kbd>f</kbd> filter files · <kbd>{shortcutKeys().find}</kbd> find
-              {reviewItem && (
+              {tab === "overview" && (
                 <>
                   {" · "}
-                  <kbd>n</kbd>/<kbd>p</kbd> findings · <kbd>x</kbd> keep/drop · <kbd>e</kbd> edit
+                  {reviewItem ? "click any step or finding to jump" : "click any step to start the tour"}
                 </>
               )}
-              {" · "}
-              <kbd>a</kbd> ask · <kbd>o</kbd> open
-            </>
-          )}
-          {tab === "findings" && reviewItem && (
-            <>
-              {" · "}
-              <kbd>j</kbd>/<kbd>k</kbd> or <kbd>n</kbd>/<kbd>p</kbd> findings · <kbd>x</kbd> keep/drop · <kbd>e</kbd> edit · <kbd>a</kbd> ask · <kbd>o</kbd> open
-            </>
-          )}
-          {tab === "conversations" && reviewItem && (
-            <>
-              {" · "}choose Keep or Drop for each reply, then post to the pull request
+              {tab === "flow" && (
+                <>
+                  {" · "}
+                  <kbd>←</kbd>/<kbd>→</kbd> steps · <kbd>{primary}click</kbd> jump · click line numbers (⇧ to extend), then <kbd>a</kbd> ask or <kbd>o</kbd> open
+                </>
+              )}
+              {tab === "files" && (
+                <>
+                  {" · "}
+                  <kbd>j</kbd>/<kbd>k</kbd> changes · <kbd>f</kbd> filter files · <kbd>{shortcutKeys().find}</kbd> find · <kbd>{primary}click</kbd> jump
+                  {reviewItem && (
+                    <>
+                      {" · "}
+                      <kbd>n</kbd>/<kbd>p</kbd> findings · <kbd>x</kbd> keep/drop · <kbd>e</kbd> edit
+                    </>
+                  )}
+                  {" · "}
+                  <kbd>a</kbd> ask · <kbd>o</kbd> open
+                </>
+              )}
+              {tab === "findings" && reviewItem && (
+                <>
+                  {" · "}
+                  <kbd>j</kbd>/<kbd>k</kbd> or <kbd>n</kbd>/<kbd>p</kbd> findings · <kbd>x</kbd> keep/drop · <kbd>e</kbd> edit · <kbd>{primary}click</kbd> jump · <kbd>a</kbd> ask · <kbd>o</kbd> open
+                </>
+              )}
+              {tab === "conversations" && reviewItem && (
+                <>
+                  {" · "}choose Keep or Drop for each reply, then post to the pull request
+                </>
+              )}
             </>
           )}
         </footer>
