@@ -322,12 +322,23 @@ describe("resolveReviewSymbol on a multi-module Java repository", () => {
       targets: [{ path: "core/src/main/java/com/acme/model/CloudStack.java", line: 3 }],
     });
 
-    // 10. Clicking directly on an interface method's own declaration jumps to its implementations.
+    // 10. Clicking directly on an interface or interface method's own declaration jumps to its implementations,
+    // and clicking the interface type from a usage returns both the interface and its implementing classes.
     const ifacePath = "aws/src/main/java/com/acme/aws/LoadBalancerCommonService.java";
     const impls = await resolveReviewSymbol(review, { path: ifacePath, line: 8, column: 28 });
     expect(impls).toMatchObject({
       symbol: "getAwsLoadBalancers",
       targets: [{ path: "aws/src/main/java/com/acme/aws/DefaultLoadBalancerCommonService.java", line: 9, kind: "Implementation" }],
+    });
+    const ifaceTypeFromUsage = await resolveReviewSymbol(review, { path: launchPath, line: 10, column: 20 });
+    expect(ifaceTypeFromUsage.targets.map((target) => [target.path, target.line, target.kind])).toEqual([
+      [ifacePath, 7, "Imported · Interface"],
+      ["aws/src/main/java/com/acme/aws/DefaultLoadBalancerCommonService.java", 7, "Implementation"],
+    ]);
+    const ifaceTypeFromDecl = await resolveReviewSymbol(review, { path: ifacePath, line: 7, column: 20 });
+    expect(ifaceTypeFromDecl).toMatchObject({
+      symbol: "LoadBalancerCommonService",
+      targets: [{ path: "aws/src/main/java/com/acme/aws/DefaultLoadBalancerCommonService.java", line: 7, kind: "Implementation" }],
     });
 
     // 11. Clicking on a concrete class's own declaration reports alreadyAtDeclaration instead of empty not-found.

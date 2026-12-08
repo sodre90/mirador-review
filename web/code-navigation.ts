@@ -1,5 +1,12 @@
-import type { WalkthroughTab } from "../shared/walkthrough-actions.ts";
+import type { ResolveSymbolResult, WalkthroughTab } from "../shared/walkthrough-actions.ts";
 import type { CodeSpan } from "./highlight.ts";
+
+export interface HoverTipSummary {
+  jumpable: boolean;
+  badge: string;
+  location: string;
+  preview: string;
+}
 
 export interface CodeRun {
   text: string;
@@ -200,4 +207,53 @@ export function jumpHistoryTo(history: NavHistory, targetIndex: number): NavHist
 export function shortCodeLabel(place: Pick<CodePlace, "path" | "line" | "endLine">) {
   const base = place.path.split("/").at(-1) ?? place.path;
   return place.endLine && place.endLine > place.line ? `${base}:${place.line}-${place.endLine}` : `${base}:${place.line}`;
+}
+
+/** Summarizes a symbol resolution result for the Cmd/Ctrl-hover tooltip, or returns null when nothing useful can be shown. */
+export function summarizeHoverResult(result: ResolveSymbolResult): HoverTipSummary | null {
+  if (result.targets.length === 1) {
+    const only = result.targets[0]!;
+    return {
+      jumpable: true,
+      badge: only.kind,
+      location: shortCodeLabel(only),
+      preview: only.preview,
+    };
+  }
+  if (result.targets.length > 1) {
+    const first = result.targets[0]!;
+    const implCount = result.targets.filter((target) => target.kind === "Implementation").length;
+    let badge: string;
+    if (implCount > 0 && /interface|abstract/i.test(first.kind)) {
+      const head = /method/i.test(first.kind) ? "Interface method" : "Interface";
+      badge = `${head} + ${implCount} implementation${implCount === 1 ? "" : "s"}`;
+    } else if (implCount === result.targets.length) {
+      badge = `${implCount} implementation${implCount === 1 ? "" : "s"}`;
+    } else {
+      badge = `${result.targets.length} definitions`;
+    }
+    return {
+      jumpable: true,
+      badge,
+      location: shortCodeLabel(first),
+      preview: first.preview,
+    };
+  }
+  if (result.external) {
+    return {
+      jumpable: false,
+      badge: "External",
+      location: result.external,
+      preview: "Not in this repository",
+    };
+  }
+  if (result.alreadyAtDeclaration) {
+    return {
+      jumpable: false,
+      badge: "Declaration",
+      location: result.symbol,
+      preview: "",
+    };
+  }
+  return null;
 }

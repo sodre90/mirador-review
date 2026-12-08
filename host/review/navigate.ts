@@ -1495,11 +1495,15 @@ async function resolveWithSource(source: RepoSource, query: SymbolQuery): Promis
     for (const decl of sameFileDecls) {
       addTarget(originPath, decl.line, decl.preview, `Same file · ${decl.kind}`, 160 + decl.score);
     }
-    // Clicking an interface method's own declaration in JVM jumps to its implementations!
+    // Clicking an interface or interface method's own declaration in JVM jumps to its implementations.
     if (scored.length === 0 && sawSelfOnly && language === "jvm") {
       const ownerType = findEnclosingJvmType(originLines, query.line);
       if (ownerType && isJvmInterfaceOrAbstract(originLines, ownerType)) {
-        await addJvmImplementations(source, readCached, ownerType, symbol, addTarget, 150);
+        if (symbol === ownerType) {
+          await addJvmTypeImplementations(source, readCached, ownerType, addTarget, 150);
+        } else {
+          await addJvmImplementations(source, readCached, ownerType, symbol, addTarget, 150);
+        }
         if (scored.length > 0) return finish();
       }
     }
@@ -1556,6 +1560,7 @@ async function resolveWithSource(source: RepoSource, query: SymbolQuery): Promis
       language,
       imports,
       index,
+      source,
       readCached,
       addTarget,
     });
@@ -1641,6 +1646,28 @@ function findEnclosingJvmType(lines: string[], originLine: number): string | nul
     if (match) return match[1]!;
   }
   return null;
+}
+
+async function addJvmTypeImplementations(
+  source: RepoSource,
+  readCached: (path: string) => Promise<string[] | null>,
+  typeName: string,
+  addTarget: (path: string, line: number, preview: string, kind: string, score: number) => void,
+  baseScore: number,
+) {
+  const escaped = escapeRegex(typeName);
+  const hits = await source.grep(`(implements|extends)[^{;]*[^A-Za-z0-9_]${escaped}([^A-Za-z0-9_]|$)`, [".java", ".kt"]);
+  const seenFiles = new Set<string>();
+  for (const hit of hits) {
+    if (seenFiles.has(hit.path) || seenFiles.size >= 12) continue;
+    const lines = await readCached(hit.path);
+    if (!lines) continue;
+    const lineText = stripComments(lines, "jvm")[hit.line - 1] ?? "";
+    if (!/\b(?:class|enum|record|object)\s+[A-Z]/.test(lineText)) continue;
+    seenFiles.add(hit.path);
+    const penalty = isTestPath(hit.path) ? -20 : 0;
+    addTarget(hit.path, hit.line, previewOf(lines[hit.line - 1] ?? hit.text), "Implementation", baseScore + penalty);
+  }
 }
 
 async function addJvmImplementations(
@@ -1911,6 +1938,7 @@ async function resolveImportedSymbol({
   language,
   imports,
   index,
+  source,
   readCached,
   addTarget,
 }: {
@@ -1921,6 +1949,7 @@ async function resolveImportedSymbol({
   language: LanguageFamily;
   imports: ParsedImports;
   index: FileIndex;
+  source: RepoSource;
   readCached: (path: string) => Promise<string[] | null>;
   addTarget: (path: string, line: number, preview: string, kind: string, score: number) => void;
 }): Promise<{ external?: string } | null> {
@@ -1957,6 +1986,9 @@ async function resolveImportedSymbol({
       if (decls.length > 0) {
         const best = decls[0]!;
         addTarget(direct.path, best.line, best.preview, `Imported · ${best.kind}`, 190 + best.score);
+        if (language === "jvm" && isJvmInterfaceOrAbstract(lines, targetName)) {
+          await addJvmTypeImplementations(source, readCached, targetName, addTarget, 170);
+        }
         return null;
       }
       addTarget(direct.path, 1, previewOf(lines[0] ?? direct.path), "Imported file", 160);

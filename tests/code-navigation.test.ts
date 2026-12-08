@@ -9,6 +9,7 @@ import {
   pushCodeJump,
   shortCodeLabel,
   stepHistory,
+  summarizeHoverResult,
   symbolRuns,
   type TabOrigin,
 } from "../web/code-navigation.ts";
@@ -94,5 +95,63 @@ describe("NavHistory", () => {
 
     history = stepHistory(history, 1);
     expect(activeCodeOf(history)).toEqual({ kind: "code", path: "a/B.java", line: 20 });
+  });
+});
+
+describe("summarizeHoverResult", () => {
+  test("summarizes single definitions, interface + implementations, external symbols, declarations, and empty misses", () => {
+    expect(
+      summarizeHoverResult({
+        symbol: "getNetwork",
+        targets: [{ path: "core/CloudStack.java", line: 10, kind: "CloudStack · Method", preview: "public NetworkConfig getNetwork() {" }],
+      }),
+    ).toEqual({
+      jumpable: true,
+      badge: "CloudStack · Method",
+      location: "CloudStack.java:10",
+      preview: "public NetworkConfig getNetwork() {",
+    });
+
+    expect(
+      summarizeHoverResult({
+        symbol: "countLoadBalancers",
+        targets: [
+          { path: "aws/LoadBalancerService.java", line: 6, kind: "LoadBalancerService · Interface method", preview: "int countLoadBalancers(CloudStack stack);" },
+          { path: "aws/AwsLoadBalancerService.java", line: 7, kind: "Implementation", preview: "public int countLoadBalancers(CloudStack stack) {" },
+          { path: "aws/MockLoadBalancerService.java", line: 7, kind: "Implementation", preview: "public int countLoadBalancers(CloudStack stack) {" },
+        ],
+      }),
+    ).toEqual({
+      jumpable: true,
+      badge: "Interface method + 2 implementations",
+      location: "LoadBalancerService.java:6",
+      preview: "int countLoadBalancers(CloudStack stack);",
+    });
+
+    expect(
+      summarizeHoverResult({
+        symbol: "LoadBalancerService",
+        targets: [
+          { path: "aws/LoadBalancerService.java", line: 5, kind: "Imported · Interface", preview: "public interface LoadBalancerService {" },
+          { path: "aws/AwsLoadBalancerService.java", line: 5, kind: "Implementation", preview: "public class AwsLoadBalancerService implements LoadBalancerService {" },
+        ],
+      }),
+    ).toMatchObject({ jumpable: true, badge: "Interface + 1 implementation", location: "LoadBalancerService.java:5" });
+
+    expect(summarizeHoverResult({ symbol: "describeSubnets", targets: [], external: "Ec2Client.describeSubnets" })).toEqual({
+      jumpable: false,
+      badge: "External",
+      location: "Ec2Client.describeSubnets",
+      preview: "Not in this repository",
+    });
+
+    expect(summarizeHoverResult({ symbol: "CloudStack", targets: [], alreadyAtDeclaration: true })).toEqual({
+      jumpable: false,
+      badge: "Declaration",
+      location: "CloudStack",
+      preview: "",
+    });
+
+    expect(summarizeHoverResult({ symbol: "unknownToken", targets: [] })).toBeNull();
   });
 });

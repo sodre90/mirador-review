@@ -66,7 +66,7 @@ import {
 import { ReviewFindBar, useReviewFind } from "./ReviewFind.tsx";
 import { isMac, keyLabels, shortcutKeys } from "./shortcuts.ts";
 import { Splitter, type SplitAxis } from "./Splitter.tsx";
-import type { CodeSymbolTarget, PlaceInWalkthrough, WalkthroughTab } from "../shared/walkthrough-actions.ts";
+import type { CodeSymbolTarget, PlaceInWalkthrough, ResolveSymbolResult, WalkthroughTab } from "../shared/walkthrough-actions.ts";
 import {
   activeCodeOf,
   canGoBack,
@@ -77,8 +77,10 @@ import {
   pushCodeJump,
   shortCodeLabel,
   stepHistory,
+  summarizeHoverResult,
   symbolRuns,
   type CodePlace,
+  type HoverTipSummary,
   type NavHistory,
   type TabOrigin,
 } from "./code-navigation.ts";
@@ -200,6 +202,21 @@ interface SymbolJumpRequest {
   anchorRect: DOMRect;
 }
 
+interface SymbolHoverTarget {
+  element: HTMLElement;
+  path: string;
+  line: number;
+  column: number;
+  lineText: string;
+}
+
+const isJumpModifier = (event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) =>
+  event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey;
+
+const CodeHoverContext = createContext<((target: SymbolHoverTarget | null, modifierHeld: boolean) => void) | null>(null);
+
+const HOVER_PROBE_DELAY_MS = 60;
+
 type JumpPopoverState =
   | { kind: "choices"; symbol: string; targets: CodeSymbolTarget[]; sourcePath: string; sourceLine: number; x: number; y: number }
   | { kind: "empty"; symbol: string; external?: string; alreadyAtDeclaration?: boolean; sourcePath: string; sourceLine: number; x: number; y: number };
@@ -261,32 +278,50 @@ function CodeBlock({
     const from = extend && ownSelection ? ownSelection.from : index;
     onSelect({ blockId, path, from, to: index, rows: rows.slice(Math.min(from, index), Math.max(from, index) + 1) });
   };
-  const isJumpModifier = (event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }) =>
-    event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey;
+  const onHoverSymbol = useContext(CodeHoverContext);
+  const symbolAtEvent = (target: EventTarget | null): SymbolHoverTarget | null => {
+    const symbolElement = (target as HTMLElement | null)?.closest<HTMLElement>(".code-sym");
+    if (!symbolElement) return null;
+    const rowElement = symbolElement.closest<HTMLElement>("[data-row-index]");
+    if (!rowElement) return null;
+    const row = rows[Number(rowElement.dataset.rowIndex)];
+    if (!row || row.kind === "elided") return null;
+    return {
+      element: symbolElement,
+      path,
+      line: row.newLine ?? row.oldLine ?? 1,
+      column: Number(symbolElement.dataset.col ?? 0),
+      lineText: row.text,
+    };
+  };
   const handleCodeMouseDown = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!onJumpSymbol || !isJumpModifier(event)) return;
     if ((event.target as HTMLElement | null)?.closest(".code-sym")) event.preventDefault();
   };
   const handleCodeClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     if (!onJumpSymbol || !isJumpModifier(event)) return;
-    const symbolElement = (event.target as HTMLElement | null)?.closest<HTMLElement>(".code-sym");
-    if (!symbolElement) return;
-    const rowElement = symbolElement.closest<HTMLElement>("[data-row-index]");
-    if (!rowElement) return;
-    const row = rows[Number(rowElement.dataset.rowIndex)];
-    if (!row || row.kind === "elided") return;
+    const hit = symbolAtEvent(event.target);
+    if (!hit) return;
     event.preventDefault();
     event.stopPropagation();
     onJumpSymbol({
-      path,
-      line: row.newLine ?? row.oldLine ?? 1,
-      column: Number(symbolElement.dataset.col ?? 0),
-      lineText: row.text,
-      anchorRect: symbolElement.getBoundingClientRect(),
+      path: hit.path,
+      line: hit.line,
+      column: hit.column,
+      lineText: hit.lineText,
+      anchorRect: hit.element.getBoundingClientRect(),
     });
   };
+  const handleCodeMouseMove = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onJumpSymbol || !onHoverSymbol) return;
+    onHoverSymbol(symbolAtEvent(event.target), isJumpModifier(event));
+  };
+  const handleCodeMouseLeave = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!onHoverSymbol) return;
+    onHoverSymbol(null, isJumpModifier(event));
+  };
   return (
-    <div className="code-block" onMouseDown={handleCodeMouseDown} onClick={handleCodeClick}>
+    <div className="code-block" onMouseDown={handleCodeMouseDown} onClick={handleCodeClick} onMouseMove={handleCodeMouseMove} onMouseLeave={handleCodeMouseLeave}>
       {rows.map((row, index) => (
         <Fragment key={index}>
           {row.kind === "elided" ? (
@@ -1458,13 +1493,36 @@ function GapRow({
 /** What was shown around each file's hunks, so it is still shown after a look at another tab or file. */
 export const shownContexts = new Map<string, ShownContext>();
 
-/** Drops cached file lines and revealed hunks from previous review items. */
+/** Symbol lookups already asked of the host for the open review or tour, so hover and click share one result. */
+export const resolvedSymbols = new Map<string, Promise<ResolveSymbolResult>>();
+
+const symbolCacheKey = (itemId: string, query: { path: string; line: number; column: number; lineText?: string }) =>
+  `${itemId}:${query.path}:${query.line}:${query.column}:${query.lineText ?? ""}`;
+
+export function resolveSymbolCached(
+  itemId: string,
+  query: { path: string; line: number; column: number; lineText?: string },
+  resolve: (query: { path: string; line: number; column: number; lineText?: string }) => Promise<ResolveSymbolResult>,
+) {
+  const key = symbolCacheKey(itemId, query);
+  if (!resolvedSymbols.has(key)) {
+    const request = resolve({ path: query.path, line: query.line, column: query.column, lineText: query.lineText });
+    request.catch(() => resolvedSymbols.delete(key));
+    resolvedSymbols.set(key, request);
+  }
+  return resolvedSymbols.get(key)!;
+}
+
+/** Drops cached file lines, revealed hunks and symbol resolutions from previous review items. */
 export function evictStaleReviewCaches(currentItemId: string) {
   for (const key of shownContexts.keys()) {
     if (!key.startsWith(`${currentItemId}:`)) shownContexts.delete(key);
   }
   for (const key of reviewedFiles.keys()) {
     if (!key.startsWith(`${currentItemId}:`)) reviewedFiles.delete(key);
+  }
+  for (const key of resolvedSymbols.keys()) {
+    if (!key.startsWith(`${currentItemId}:`)) resolvedSymbols.delete(key);
   }
 }
 
@@ -2034,10 +2092,14 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   const [editingFindingId, setEditingFindingId] = useState<string | null>(null);
   const [shownAgentEdits] = useState(() => ({ openedWith: review?.agentEdit?.at, flashed: new Map<string, number>() }));
   const [navHistory, setNavHistory] = useState<NavHistory>(EMPTY_HISTORY);
-  const [navModifierHeld, setNavModifierHeld] = useState(false);
   const [jumpPopover, setJumpPopover] = useState<JumpPopoverState | null>(null);
+  const [hoverTip, setHoverTip] = useState<{ summary: HoverTipSummary; x: number; y: number } | null>(null);
   const jumpRequestId = useRef(0);
   const activeCodeLines = useRef<string[] | null>(null);
+  const hoveredSymRef = useRef<SymbolHoverTarget | null>(null);
+  const activeHoverElRef = useRef<HTMLElement | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverProbeIdRef = useRef(0);
   const activeCode = activeCodeOf(navHistory);
   const fullscreen = host.fullscreen;
   const file = files.find((each) => each.path === path) ?? files[0];
@@ -2049,27 +2111,102 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     [findings, findingsFilter],
   );
 
+  const clearHoverVisual = () => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    hoverProbeIdRef.current += 1;
+    activeHoverElRef.current?.classList.remove("code-sym-pending", "code-sym-jumpable");
+    activeHoverElRef.current = null;
+    setHoverTip(null);
+  };
+
+  const probeHoveredSymbol = (target: SymbolHoverTarget) => {
+    if (!host.resolveSymbol || jumpPopover) return;
+    if (activeHoverElRef.current === target.element) return;
+    clearHoverVisual();
+    activeHoverElRef.current = target.element;
+    const probeId = ++hoverProbeIdRef.current;
+    const resolve = host.resolveSymbol;
+    const key = symbolCacheKey(item.id, target);
+    const runProbe = () => {
+      resolveSymbolCached(item.id, target, resolve).then(
+        (result) => {
+          if (hoverProbeIdRef.current !== probeId || !target.element.isConnected) return;
+          target.element.classList.remove("code-sym-pending");
+          const summary = summarizeHoverResult(result);
+          if (summary?.jumpable) target.element.classList.add("code-sym-jumpable");
+          if (!summary) return;
+          const rect = target.element.getBoundingClientRect();
+          const container = root.current?.getBoundingClientRect();
+          if (!container) return;
+          const tipWidth = Math.min(420, Math.max(220, container.width - 16));
+          const x = Math.max(8, Math.min(rect.left - container.left, container.width - tipWidth - 8));
+          const tipHeight = summary.preview ? 54 : 30;
+          const above = rect.top - container.top - tipHeight - 6;
+          const below = rect.bottom - container.top + 6;
+          const y = above >= 8 ? above : Math.max(8, Math.min(below, container.height - tipHeight - 8));
+          setHoverTip({ summary, x, y });
+        },
+        () => {
+          if (hoverProbeIdRef.current !== probeId) return;
+          target.element.classList.remove("code-sym-pending");
+        },
+      );
+    };
+    if (resolvedSymbols.has(key)) {
+      runProbe();
+    } else {
+      target.element.classList.add("code-sym-pending");
+      hoverTimerRef.current = setTimeout(runProbe, HOVER_PROBE_DELAY_MS);
+    }
+  };
+
+  const hoverActionsRef = useRef({ probe: probeHoveredSymbol, clear: clearHoverVisual });
+  hoverActionsRef.current = { probe: probeHoveredSymbol, clear: clearHoverVisual };
+
+  const handleHoverSymbol = (target: SymbolHoverTarget | null, modifierHeld: boolean) => {
+    hoveredSymRef.current = target;
+    if (modifierHeld && target) hoverActionsRef.current.probe(target);
+    else hoverActionsRef.current.clear();
+  };
+
   useEffect(() => {
     evictStaleReviewCaches(item.id);
     setFindingsFilter("all");
     setEditingFindingId(null);
     setNavHistory(EMPTY_HISTORY);
     setJumpPopover(null);
+    hoverActionsRef.current.clear();
   }, [item.id]);
 
   useEffect(() => {
-    const holdsJumpModifier = (event: globalThis.KeyboardEvent) =>
-      event.metaKey !== event.ctrlKey && !event.altKey && !event.shiftKey;
-    const onKey = (event: globalThis.KeyboardEvent) => setNavModifierHeld(holdsJumpModifier(event));
-    const clear = () => setNavModifierHeld(false);
-    window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKey);
-    window.addEventListener("blur", clear);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKey);
-      window.removeEventListener("blur", clear);
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (isJumpModifier(event) && hoveredSymRef.current?.element.isConnected) {
+        hoverActionsRef.current.probe(hoveredSymRef.current);
+      }
     };
+    const onKeyUp = (event: globalThis.KeyboardEvent) => {
+      if (!isJumpModifier(event)) hoverActionsRef.current.clear();
+    };
+    const onBlur = () => hoverActionsRef.current.clear();
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", onBlur);
+      hoverActionsRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    const view = root.current;
+    const clearOnScroll = () => hoverActionsRef.current.clear();
+    view?.addEventListener("scroll", clearOnScroll, { capture: true, passive: true });
+    return () => view?.removeEventListener("scroll", clearOnScroll, { capture: true });
   }, []);
 
   useEffect(() => {
@@ -2137,6 +2274,7 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   };
 
   const applyHistory = (next: NavHistory) => {
+    clearHoverVisual();
     setNavHistory(next);
     setSelection(null);
     setJumpPopover(null);
@@ -2146,6 +2284,7 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   };
 
   const openCodePlace = (target: CodePlace) => {
+    clearHoverVisual();
     setSelection(null);
     setJumpPopover(null);
     setSentNote(null);
@@ -2155,6 +2294,7 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
 
   const closeCodeView = () => {
     const origin = originTabOf(navHistory);
+    clearHoverVisual();
     setNavHistory(EMPTY_HISTORY);
     setSelection(null);
     setJumpPopover(null);
@@ -2177,9 +2317,10 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   const jumpToSymbol = async (request: SymbolJumpRequest) => {
     if (!host.resolveSymbol) return;
     const id = ++jumpRequestId.current;
+    clearHoverVisual();
     setJumpPopover(null);
     try {
-      const result = await host.resolveSymbol({ path: request.path, line: request.line, column: request.column, lineText: request.lineText });
+      const result = await resolveSymbolCached(item.id, request, host.resolveSymbol);
       if (jumpRequestId.current !== id || !result.symbol) return;
       if (result.targets.length === 1) {
         const only = result.targets[0]!;
@@ -2218,12 +2359,14 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   };
 
   const reopenTab = (id: Tab) => {
+    clearHoverVisual();
     reopening.current = id !== tab || activeCode !== null;
     setNavHistory(EMPTY_HISTORY);
     setJumpPopover(null);
     setTab(id);
   };
   const showFile = (nextPath: string, nextHunk = 0) => {
+    clearHoverVisual();
     setNavHistory(EMPTY_HISTORY);
     setJumpPopover(null);
     setTab("files");
@@ -2456,7 +2599,8 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
 
   return (
     <ShownAgentEdits.Provider value={shownAgentEdits}>
-      <div className={`review${navModifierHeld && canJumpSymbols ? " code-nav-ready" : ""}`} ref={root} tabIndex={-1} onKeyDown={onKeyDown}>
+      <CodeHoverContext.Provider value={canJumpSymbols ? handleHoverSymbol : null}>
+        <div className="review" ref={root} tabIndex={-1} onKeyDown={onKeyDown}>
         <div className="review-bar">
           <div className="review-tabs" role="tablist" aria-label={reviewItem ? "Review" : "Tour"}>
             {shownTabs.map(({ id, label, key }) => (
@@ -2667,6 +2811,19 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
             </>
           )}
         </div>
+        {hoverTip && !jumpPopover && (
+          <div
+            className={`symbol-hover-tip${hoverTip.summary.jumpable ? " jumpable" : " muted"}`}
+            role="tooltip"
+            style={{ left: `${hoverTip.x}px`, top: `${hoverTip.y}px` }}
+          >
+            <div className="symbol-hover-head">
+              <span className="symbol-hover-badge">{hoverTip.summary.badge}</span>
+              <span className="symbol-hover-location">{hoverTip.summary.location}</span>
+            </div>
+            {hoverTip.summary.preview && <code className="symbol-hover-preview">{hoverTip.summary.preview}</code>}
+          </div>
+        )}
         {jumpPopover && (
           <SymbolJumpPopover
             state={jumpPopover}
@@ -2747,7 +2904,8 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
             </>
           )}
         </footer>
-      </div>
+        </div>
+      </CodeHoverContext.Provider>
     </ShownAgentEdits.Provider>
   );
 }

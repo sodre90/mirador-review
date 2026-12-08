@@ -218,6 +218,45 @@ test("primary-clicking symbols jumps across modified and unmodified files with h
   await view.getByRole("tab", { name: /Flow/ }).click();
   await expect(view.locator(".flow-step h3")).toHaveText("Launch entry");
 
+  await test.step("modifier-hovering underlines jumpable symbols and shows target or implementation count, even without iframe focus", async () => {
+    // Focus the chat composer (outside the review iframe) to verify modifier-hover works purely from mousemove.
+    await page.getByRole("textbox").focus();
+    const holdKey = process.platform === "darwin" ? "Meta" : "Control";
+
+    const getNetwork = view.locator(".flow-step .code-sym", { hasText: "getNetwork" }).first();
+    const lbService = view.locator(".flow-step .code-sym", { hasText: "LoadBalancerService" }).first();
+    const describeSubnets = view.locator(".flow-step .code-sym", { hasText: "describeSubnets" }).first();
+
+    await page.keyboard.down(holdKey);
+    try {
+      await getNetwork.hover();
+      await expect(getNetwork).toHaveClass(/\bcode-sym-jumpable\b/);
+      const tip = view.getByRole("tooltip");
+      await expect(tip).toBeVisible();
+      await expect(tip).toContainText("CloudStack.java:10");
+      await expect(tip).toContainText("public NetworkConfig getNetwork()");
+
+      // Hovering an interface type underlines it and reports its implementations.
+      await lbService.hover();
+      await expect(lbService).toHaveClass(/\bcode-sym-jumpable\b/);
+      await expect(tip).toContainText("Interface + 2 implementations");
+      await expect(tip).toContainText("LoadBalancerService.java:5");
+
+      // Hovering an external dependency shows a muted External tooltip and does not falsely underline it as jumpable.
+      await describeSubnets.hover();
+      await expect(tip).toContainText("External");
+      await expect(tip).toContainText("software.amazon.awssdk.services.ec2.Ec2Client.describeSubnets");
+      await expect(describeSubnets).not.toHaveClass(/\bcode-sym-jumpable\b/);
+    } finally {
+      await page.keyboard.up(holdKey);
+    }
+
+    // Moving the mouse after releasing the modifier clears the tooltip and underline.
+    await getNetwork.hover();
+    await expect(view.getByRole("tooltip")).toHaveCount(0);
+    await expect(getNetwork).not.toHaveClass(/\bcode-sym-jumpable\b/);
+  });
+
   await test.step("jumps into an unmodified imported class and deeper into a second unmodified file with breadcrumbs and back/forward history", async () => {
     // Primary-click `getNetwork` in `stack.getNetwork();` -> jumps directly to unmodified CloudStack.java:10.
     await view.locator(".flow-step .code-sym", { hasText: "getNetwork" }).first().click({ modifiers: [modifier] });
