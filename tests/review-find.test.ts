@@ -5,17 +5,20 @@ import { findTally, firstPlaceIn, matchesInFiles, matchesInHunks, placeAmong, po
 const row = (text: string, kind: DiffRow["kind"] = "context"): DiffRow => ({ kind, oldLine: null, newLine: null, text });
 const ignoringCase = { caseSensitive: false };
 
+/** A match at the start of a new line in the diff's first hunk. */
+const matchOn = (newLine: number, row = 0) => ({ hunk: 0, row, oldLine: null, newLine, start: 0, end: 1 });
+
 /** Files with this many matches each, in the order they are listed. */
 const filesWith = (...counts: number[]): FileMatches[] =>
-  counts.map((count, file) => ({ path: `file${file}.ts`, matches: Array.from({ length: count }, (_, index) => ({ hunk: 0, row: index, start: 0, end: 1 })) }));
+  counts.map((count, file) => ({ path: `file${file}.ts`, matches: Array.from({ length: count }, (_, index) => matchOn(index + 1, index)) }));
 
 describe("matches in a review", () => {
   test("are found in every hunk's rows, removed lines too, but not in a row that stands for lines left out", () => {
     const hunks = [[row("const needle = 1;"), row("… 40 lines not shown, a needle among them …", "elided")], [row("needle(needle)", "removed")]];
     expect(matchesInHunks(hunks, "needle", ignoringCase)).toEqual([
-      { hunk: 0, row: 0, start: 6, end: 12 },
-      { hunk: 1, row: 0, start: 0, end: 6 },
-      { hunk: 1, row: 0, start: 7, end: 13 },
+      { hunk: 0, row: 0, oldLine: null, newLine: null, start: 6, end: 12 },
+      { hunk: 1, row: 0, oldLine: null, newLine: null, start: 0, end: 6 },
+      { hunk: 1, row: 0, oldLine: null, newLine: null, start: 7, end: 13 },
     ]);
   });
 
@@ -57,9 +60,17 @@ describe("the current match", () => {
     expect(stepped(filesWith(0, 0), null, "file0.ts", 1)).toBeNull();
   });
 
-  test("stays within its file's matches when revealed lines change them", () => {
-    expect(placeAmong(filesWith(2), { path: "file0.ts", index: 5 })).toEqual({ path: "file0.ts", index: 1 });
-    expect(placeAmong(filesWith(0), { path: "file0.ts", index: 0 })).toBeNull();
+  test("stays on its match when lines revealed above it add matches before it", () => {
+    const chosen = matchOn(30, 1);
+    const before = [{ path: "file0.ts", matches: [matchOn(20, 0), chosen] }];
+    const revealedAbove = [{ path: "file0.ts", matches: [matchOn(10, 0), matchOn(20, 1), { ...chosen, row: 2 }] }];
+    expect(placeAmong(before, { path: "file0.ts", index: 1 }, chosen)).toEqual({ path: "file0.ts", index: 1 });
+    expect(placeAmong(revealedAbove, { path: "file0.ts", index: 1 }, chosen)).toEqual({ path: "file0.ts", index: 2 });
+  });
+
+  test("stays within its file's matches when its own match is gone from them", () => {
+    expect(placeAmong(filesWith(2), { path: "file0.ts", index: 5 }, matchOn(99))).toEqual({ path: "file0.ts", index: 1 });
+    expect(placeAmong(filesWith(0), { path: "file0.ts", index: 0 }, matchOn(1))).toBeNull();
   });
 });
 

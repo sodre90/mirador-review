@@ -1,10 +1,15 @@
 import { isValidQuery, matchOffsets, type MatchOptions } from "../shared/find.ts";
 import type { DiffRow } from "../shared/review.ts";
 
-/** A match in a file's diff: the hunk, the row among the rows the diff shows of it, and where in the row's text. */
+/**
+ * A match in a file's diff: the hunk, the row among the rows the diff shows of it, and where in the row's text. The row's
+ * line numbers name it however many lines are revealed around it.
+ */
 export interface CodeMatch {
   hunk: number;
   row: number;
+  oldLine: number | null;
+  newLine: number | null;
   start: number;
   end: number;
 }
@@ -23,7 +28,9 @@ export interface FindPlace {
 /** A row that stands for lines left out is not code. */
 export function matchesInHunks(hunks: DiffRow[][], query: string, options: MatchOptions): CodeMatch[] {
   return hunks.flatMap((rows, hunk) =>
-    rows.flatMap((row, index) => (row.kind === "elided" ? [] : matchOffsets(row.text, query, options).map(([start, end]) => ({ hunk, row: index, start, end })))),
+    rows.flatMap((row, index) =>
+      row.kind === "elided" ? [] : matchOffsets(row.text, query, options).map(([start, end]) => ({ hunk, row: index, oldLine: row.oldLine, newLine: row.newLine, start, end })),
+    ),
   );
 }
 
@@ -39,10 +46,14 @@ export function firstPlaceIn(found: FileMatches[], path: string | null): FindPla
   return file && file.matches.length > 0 ? { path: file.path, index: 0 } : null;
 }
 
-/** The place still within its file's matches, once revealed lines changed them. */
-export function placeAmong(found: FileMatches[], place: FindPlace): FindPlace | null {
-  const count = found.find(({ path }) => path === place.path)?.matches.length ?? 0;
-  return count > 0 ? { path: place.path, index: Math.min(place.index, count - 1) } : null;
+const isSameMatch = (one: CodeMatch, other: CodeMatch) => one.oldLine === other.oldLine && one.newLine === other.newLine && one.start === other.start;
+
+/** The place of its match among its file's matches, once revealed lines changed them; without that match any more, the place kept within them. */
+export function placeAmong(found: FileMatches[], place: FindPlace, match: CodeMatch): FindPlace | null {
+  const matches = found.find(({ path }) => path === place.path)?.matches ?? [];
+  const sameMatch = matches.findIndex((each) => isSameMatch(each, match));
+  if (sameMatch !== -1) return { path: place.path, index: sameMatch };
+  return matches.length > 0 ? { path: place.path, index: Math.min(place.index, matches.length - 1) } : null;
 }
 
 /** The files after the one at the index, going down (1) or up (-1), round to it again last; from the top or bottom without one. */

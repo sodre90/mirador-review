@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { callPluginTool, helpers, installThisPlugin, placeWalkthrough, testHost, untilWalkthroughPainted } from "./mirador.ts";
 
-const { addWorkspace, primaryModifier, signIn, startConversation, walkthroughView } = helpers;
+const { addWorkspace, primaryModifier, signIn, startConversation, walkthroughView, workspaceCard } = helpers;
 const { TestHost } = testHost;
 
 const host = new TestHost({ fakePrograms: true });
@@ -24,18 +24,30 @@ const alphaAfter = [
   "export const needles = [needle];",
   ...alphaBefore.slice(31),
 ];
+const MARKER_AT_THE_TOP = "// marker at the top";
+const MARKER_ABOVE_THE_CHANGE = "// marker above the change";
+const gammaBefore = numbered(40, (n) => (n === 3 ? MARKER_AT_THE_TOP : n === 10 ? MARKER_ABOVE_THE_CHANGE : `export const g${n} = ${n};`));
+const FIRST_MARKER = "export const marker = 30;";
+const SECOND_MARKER = 'export const second = "marker";';
+/** Two markers in the change, and two more in the lines above it that the diff leaves out. */
+const gammaAfter = [...gammaBefore.slice(0, 29), FIRST_MARKER, SECOND_MARKER, ...gammaBefore.slice(31)];
 
 test.beforeAll(async () => {
   mkdirSync(host.projectDir, { recursive: true });
   git("init", "-q", "-b", "main");
   writeFileSync(join(host.projectDir, "alpha.ts"), alphaBefore.join("\n") + "\n");
   writeFileSync(join(host.projectDir, "beta.ts"), "export const b = 1;\n");
+  writeFileSync(join(host.projectDir, "gamma.ts"), gammaBefore.join("\n") + "\n");
   git("add", ".");
   git("commit", "-q", "-m", "base");
   git("checkout", "-q", "-b", "feature");
   writeFileSync(join(host.projectDir, "alpha.ts"), alphaAfter.join("\n") + "\n");
   writeFileSync(join(host.projectDir, "beta.ts"), 'export const b = 1;\nexport const needle1 = "needle";\n');
   git("commit", "-q", "-am", "add needles");
+  git("checkout", "-q", "-b", "markers");
+  writeFileSync(join(host.projectDir, "gamma.ts"), gammaAfter.join("\n") + "\n");
+  git("commit", "-q", "-am", "add markers");
+  git("checkout", "-q", "feature");
   installThisPlugin(host);
   await host.start();
 });
@@ -178,5 +190,44 @@ test("Cmd+F in a review finds in the code of every changed file, stepping on fro
     await page.keyboard.press(`${mod}+KeyF`);
     await expect(page.getByRole("textbox", { name: "Find in this conversation" })).toBeFocused();
     await expect(bar).toHaveCount(0);
+  });
+});
+
+test("the current match stays on its line when lines revealed above it bring matches before it", async ({ page }) => {
+  await signIn(page, host);
+  const addProject = page.getByRole("button", { name: "+ Add a project directory" });
+  await expect(addProject.or(workspaceCard(page, host.projectDir))).toBeVisible();
+  if (await addProject.isVisible()) await addWorkspace(page, host.projectDir);
+  const conversationId = await startConversation(page);
+  await callPluginTool(host, conversationId, "review", { title: "Markers", repository: host.projectDir, base: "feature", head: "markers", verdict: "Approve.", summary: "Adds markers.", flow: [], findings: [] });
+  await untilWalkthroughPainted(page);
+  const view = walkthroughView(page).locator(".review");
+  const bar = view.getByRole("search");
+  const query = bar.getByRole("textbox", { name: "Find in the changed files" });
+  const tally = bar.locator(".find-tally");
+  /** The gap row above the change, first in the hunk; the hunk also has one under it. */
+  const topGap = view.locator(".hunk").first().locator(":scope > .hunk-header:first-child");
+  await view.locator(".review-body").click({ position: { x: 4, y: 4 } });
+  await page.keyboard.press(`${await primaryModifier(page)}+KeyF`);
+  await query.fill("marker");
+  await expect(tally).toHaveText("1 of 2");
+  await expect.poll(() => currentMatch(page)).toMatchObject({ file: "gamma.ts", row: FIRST_MARKER });
+
+  await test.step("a match stepped to stays current", async () => {
+    await query.press("Enter");
+    await expect(tally).toHaveText("2 of 2");
+    await expect.poll(() => currentMatch(page)).toMatchObject({ row: SECOND_MARKER });
+    await topGap.getByRole("button", { name: "↑ 20 lines" }).click();
+    await expect(tally).toHaveText("3 of 3");
+    await expect.poll(() => currentMatch(page)).toMatchObject({ text: "marker", row: SECOND_MARKER, connected: true });
+  });
+
+  await test.step("the match a search lands on stays current", async () => {
+    await query.fill("// marker");
+    await expect(tally).toHaveText("1 of 1");
+    await expect.poll(() => currentMatch(page)).toMatchObject({ row: MARKER_ABOVE_THE_CHANGE });
+    await topGap.getByRole("button", { name: "Show 6 lines" }).click();
+    await expect(tally).toHaveText("2 of 2");
+    await expect.poll(() => currentMatch(page)).toMatchObject({ text: "// marker", row: MARKER_ABOVE_THE_CHANGE, connected: true });
   });
 });

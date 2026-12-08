@@ -86,7 +86,7 @@ export function useReviewFind({
 }) {
   const [query, setQuery] = useState<string | null>(null);
   const [toggles, setToggles] = useState<FindToggles>(noToggles);
-  const [chosen, setChosen] = useState<{ search: string; place: FindPlace } | null>(null);
+  const [chosen, setChosen] = useState<{ search: string; place: FindPlace; match: CodeMatch } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const placeShown = useRef<string | null>(null);
   const search = JSON.stringify([query, toggles]);
@@ -94,10 +94,16 @@ export function useReviewFind({
     () => (query ? matchesInFiles(files.map((file) => ({ path: file.path, hunks: rowsShownOf(file) })), query, toggles) : []),
     [search, files, linesRevealed],
   );
-  const stillChosen = chosen?.search === search && chosen.place.path === openPath ? placeAmong(found, chosen.place) : null;
+  const stillChosen = chosen?.search === search && chosen.place.path === openPath ? placeAmong(found, chosen.place, chosen.match) : null;
   const place = stillChosen ?? firstPlaceIn(found, openPath);
 
   const matchAt = ({ path, index }: FindPlace): CodeMatch | undefined => found.find((file) => file.path === path)?.matches[index];
+
+  const landedOn = place && !stillChosen ? place : null;
+  /** Held as chosen, so lines revealed above it keep it current rather than whichever match then comes first. */
+  useEffect(() => {
+    if (landedOn) setChosen({ search, place: landedOn, match: matchAt(landedOn)! });
+  }, [search, landedOn?.path, landedOn?.index]);
 
   useEffect(() => {
     const diff = root.current?.querySelector<HTMLElement>(".file-diff");
@@ -115,7 +121,7 @@ export function useReviewFind({
       aroundIndex(matches, place?.index ?? 0).flatMap((match) => rangeOf(match) ?? []),
       current ? rangeOf(current) : null,
     );
-    const shownKey = place && `${search} ${place.path} ${place.index}`;
+    const shownKey = current ? `${search} ${openPath} ${current.oldLine} ${current.newLine} ${current.start}` : null;
     if (current && shownKey !== placeShown.current) {
       placeShown.current = shownKey;
       const row = rowElements[current.hunk]?.[current.row];
@@ -127,7 +133,7 @@ export function useReviewFind({
   const step = (direction: 1 | -1) => {
     const next = stepped(found, place, openPath, direction);
     if (!next) return;
-    setChosen({ search, place: next });
+    setChosen({ search, place: next, match: matchAt(next)! });
     onOpen(next.path, matchAt(next)!.hunk);
   };
   const toggle = (name: keyof FindToggles) => setToggles((current) => ({ ...current, [name]: !current[name] }));
