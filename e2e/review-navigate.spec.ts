@@ -1,11 +1,21 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { callPluginTool, helpers, installThisPlugin, testHost, untilWalkthroughPainted } from "./mirador.ts";
 
-const { addWorkspace, signIn, startConversation, walkthroughView } = helpers;
+const { addWorkspace, callCanvasTool, signIn, startConversation, walkthroughView } = helpers;
 const { TestHost, writeBunProgram } = testHost;
+
+async function pressMouseButton(page: Page, over: Locator, button: "back" | "forward") {
+  const box = (await over.boundingBox())!;
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const session = await page.context().newCDPSession(page);
+  await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+  await session.send("Input.dispatchMouseEvent", { type: "mousePressed", ...at, button, buttons: button === "back" ? 8 : 16, clickCount: 1 });
+  await session.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...at, button, buttons: 0, clickCount: 1 });
+  await session.detach();
+}
 
 const host = new TestHost({ fakePrograms: true });
 const ideaLog = join(host.root, "idea.log");
@@ -342,6 +352,48 @@ test("primary-clicking symbols jumps across modified and unmodified files with h
     await view.locator(".flow-step-header .anchor").click();
     await expect(view.locator(".code-view-path")).toHaveText(`${STACK_PATH}:10-12`);
     await expect(view.locator(".code-view .code-row.anchored")).toHaveCount(3);
+  });
+
+  await test.step("mouse back and forward buttons step through code jumps first, then hand off to Mirador's canvas history", async () => {
+    await callCanvasTool(host, conversationId, "show", { title: "Before review", html: "<p>earlier page</p>" });
+    await callPluginTool(host, conversationId, "review", {
+      title: "PR 43: mouse back check",
+      repository: host.projectDir,
+      base: "main",
+      verdict: "Approve.",
+      summary: "Checks mouse back/forward.",
+      flow: [{ title: "Launch entry", at: `${LAUNCH_PATH}:13-17`, say: "Calls getNetwork." }],
+      findings: [],
+    });
+    await untilWalkthroughPainted(page);
+    await view.getByRole("tab", { name: /Flow/ }).click();
+    await view.locator(".flow-step .code-sym", { hasText: "getNetwork" }).first().click({ modifiers: [modifier] });
+    await expect(view.locator(".code-view-path")).toHaveText(`${STACK_PATH}:10`);
+    await view.locator(".code-view .code-row.anchored .code-sym", { hasText: "NetworkConfig" }).first().click({ modifiers: [modifier] });
+    await expect(view.locator(".code-view-path")).toHaveText(`${NETWORK_PATH}:3`);
+
+    const reviewFrame = page.locator(".canvas-panel:visible .canvas-body > .canvas-frame.plugin iframe");
+    const canvasTitle = page.locator(".canvas-panel:visible .canvas-title");
+
+    // Mouse Back steps NetworkConfig -> CloudStack -> Flow Step 1 while staying on the review page.
+    await pressMouseButton(page, reviewFrame, "back");
+    await expect(canvasTitle).toHaveText(/PR 43: mouse back check/);
+    await expect(view.locator(".code-view-path")).toHaveText(`${STACK_PATH}:10`);
+
+    await pressMouseButton(page, reviewFrame, "back");
+    await expect(canvasTitle).toHaveText(/PR 43: mouse back check/);
+    await expect(view.locator(".code-view")).toHaveCount(0);
+    await expect(view.locator(".flow-step h3")).toHaveText("Launch entry");
+
+    // Mouse Forward steps back into CloudStack.
+    await pressMouseButton(page, reviewFrame, "forward");
+    await expect(view.locator(".code-view-path")).toHaveText(`${STACK_PATH}:10`);
+
+    // Stepping back to Flow Step 1 and pressing Back one more time hands off to Mirador's canvas history.
+    await pressMouseButton(page, reviewFrame, "back");
+    await expect(view.locator(".code-view")).toHaveCount(0);
+    await pressMouseButton(page, reviewFrame, "back");
+    await expect(canvasTitle).toHaveText("Before review");
   });
 
   await test.step("works in a plain tour without since (no Files tab)", async () => {

@@ -2358,6 +2358,61 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
     }
   };
 
+  const navHistoryRef = useRef(navHistory);
+  navHistoryRef.current = navHistory;
+
+  const historyActionsRef = useRef({
+    step: (delta: -1 | 1) => applyHistory(stepHistory(navHistoryRef.current, delta)),
+  });
+  historyActionsRef.current = {
+    step: (delta: -1 | 1) => applyHistory(stepHistory(navHistoryRef.current, delta)),
+  };
+
+  useEffect(() => {
+    const onMouseDown = (event: MouseEvent) => {
+      if ((event.button === 3 && canGoBack(navHistoryRef.current)) || (event.button === 4 && canGoForward(navHistoryRef.current))) {
+        event.preventDefault();
+      }
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 3 && canGoBack(navHistoryRef.current)) {
+        event.preventDefault();
+        historyActionsRef.current.step(-1);
+      } else if (event.button === 4 && canGoForward(navHistoryRef.current)) {
+        event.preventDefault();
+        historyActionsRef.current.step(1);
+      }
+    };
+    const onDocumentKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.target instanceof EventTarget && isTextField(event.target)) return;
+      const isBackShortcut =
+        event.key === "BrowserBack" ||
+        (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "[") ||
+        (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft") ||
+        (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft");
+      const isForwardShortcut =
+        event.key === "BrowserForward" ||
+        (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "]") ||
+        (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight") ||
+        (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight");
+      if (isBackShortcut && canGoBack(navHistoryRef.current)) {
+        event.preventDefault();
+        historyActionsRef.current.step(-1);
+      } else if (isForwardShortcut && canGoForward(navHistoryRef.current)) {
+        event.preventDefault();
+        historyActionsRef.current.step(1);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    document.addEventListener("mouseup", onMouseUp);
+    document.addEventListener("keydown", onDocumentKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      document.removeEventListener("mouseup", onMouseUp);
+      document.removeEventListener("keydown", onDocumentKeyDown);
+    };
+  }, []);
+
   const reopenTab = (id: Tab) => {
     clearHoverVisual();
     reopening.current = id !== tab || activeCode !== null;
@@ -2534,24 +2589,6 @@ function Walkthrough({ item }: { item: WalkthroughItem }) {
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isTextField(event.target)) return;
-    const isBackShortcut =
-      (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "[") ||
-      (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft") ||
-      (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowLeft");
-    const isForwardShortcut =
-      (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.key === "]") ||
-      (event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight") ||
-      (event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.key === "ArrowRight");
-    if (isBackShortcut && canGoBack(navHistory)) {
-      event.preventDefault();
-      applyHistory(stepHistory(navHistory, -1));
-      return;
-    }
-    if (isForwardShortcut && canGoForward(navHistory)) {
-      event.preventDefault();
-      applyHistory(stepHistory(navHistory, 1));
-      return;
-    }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") {
       if (jumpPopover) {
