@@ -1,11 +1,11 @@
 import * as z from "zod/v4";
 import type { CanvasActionContext, CanvasPluginContext, CanvasTool, PluginItem, PluginItemType } from "./mirador/api.ts";
-import { anchorLabel, answersOf, answersToPost, findingSeverities, findingsToPost, isCommentable, postBodyOf, verdictInBrief, verdictReason, type PostAs, type PostProgress, type Review, type ReviewAnswer, type ReviewFinding } from "./shared/review.ts";
+import { anchorLabel, answersOf, answersToPost, findingSeverities, findingsToPost, isCommentable, postBodyOf, verdictInBrief, verdictReason, type PostAs, type PostProgress, type PullRequestRef, type Review, type ReviewAnswer, type ReviewFinding } from "./shared/review.ts";
 import type { WalkthroughAction } from "./shared/walkthrough-actions.ts";
 import { answersToConversations } from "./host/review/answers.ts";
 import { carryOverAnswerChoices, carryOverChoices, ofSamePullRequest, postChoiceToCarryOver, reviewToCarryOverFrom } from "./host/review/carry-over.ts";
 import { applyReviewEdit, readEditAnchors, REVIEW_NOT_CHANGED, type ReviewEdit } from "./host/review/edit.ts";
-import { gitHubCliProblemOn, PendingReviewOfOtherCommit, postReview, PullRequestMovedOn, type GitHubCli, type PostStepUpdate } from "./host/review/github.ts";
+import { gitHubCliProblemOn, PendingReviewOfOtherCommit, postReview, PullRequestMovedOn, pullRequestHead, type GitHubCli, type PostStepUpdate, type PullRequestHead } from "./host/review/github.ts";
 import { allOrEveryProblem, ReviewProblems, snapshotReview, type ReviewRequest } from "./host/review/snapshot.ts";
 
 const anchorSchema = (what: string) =>
@@ -205,7 +205,7 @@ function changeReview(context: ReviewContext, itemId: string, change: Partial<Re
   return context.change(itemId, { data: { ...data, ...change } });
 }
 
-export const reviewActionKinds = ["update-finding", "update-answer", "check-github-cli", "choose-post", "post", "review-again"] as const;
+export const reviewActionKinds = ["update-finding", "update-answer", "check-github-cli", "choose-post", "post", "review-again", "check-pull-request-head"] as const;
 
 export type ReviewAction = Extract<WalkthroughAction, { kind: (typeof reviewActionKinds)[number] }>;
 
@@ -262,6 +262,22 @@ function notePullRequestMovedOn(context: ReviewContext, itemId: string, headComm
   changeReview(context, itemId, { pullRequestMovedOn: { headCommit, askedToReviewAgain: false } });
 }
 
+const HEAD_ANSWER_KEPT_MS = 30_000;
+
+interface HeadAsk {
+  askedAt: number;
+  answered: boolean;
+  closed: boolean;
+  head: Promise<PullRequestHead | null>;
+}
+
+const answerHolds = (ask: HeadAsk) => ask.closed || Date.now() - ask.askedAt < HEAD_ANSWER_KEPT_MS;
+
+const isNewestReviewOf = (context: ReviewContext, itemId: string, pullRequestUrl: string) =>
+  reviewsIn(context)
+    .filter(({ data }) => data.pullRequest?.url === pullRequestUrl)
+    .at(-1)?.id === itemId;
+
 /** Asks the agent, once its turn is over, to review the pull request again from the head it moved on to; once per head. */
 async function reviewAgain(context: CanvasActionContext<Review>, { id, data: review }: PluginItem<Review>) {
   const movedOn = review.pullRequestMovedOn;
@@ -281,6 +297,37 @@ async function reviewAgain(context: CanvasActionContext<Review>, { id, data: rev
  */
 export function codeReviews(gh: GitHubCli) {
   const beingPosted = new Set<string>();
+  const headAsks = new Map<string, HeadAsk>();
+
+  /**
+   * Hidden pages keep their reviews open and asking, so asks for one pull request share GitHub's answer while it comes,
+   * and after, unless the review was just opened: a little while, or for good once the pull request is closed.
+   */
+  function currentHeadOf(pullRequest: PullRequestRef, fresh: boolean) {
+    const recent = headAsks.get(pullRequest.url);
+    if (recent && (!recent.answered || (!fresh && answerHolds(recent)))) return recent.head;
+    const ask: HeadAsk = { askedAt: Date.now(), answered: false, closed: false, head: pullRequestHead(pullRequest, gh).catch(() => null) };
+    void ask.head.then((head) => {
+      ask.answered = true;
+      ask.closed = head?.open === false;
+    });
+    headAsks.set(pullRequest.url, ask);
+    return ask.head;
+  }
+
+  /**
+   * The newest review of an open pull request says so where Post was once the pull request moved on, as a failed post
+   * would, and stops saying so once its head is the reviewed one again.
+   */
+  async function checkPullRequestHead(context: ReviewContext, { id, data: review }: PluginItem<Review>, fresh: boolean) {
+    const { pullRequest } = review;
+    if (!pullRequest || !isNewestReviewOf(context, id, pullRequest.url)) return;
+    const current = await currentHeadOf(pullRequest, fresh);
+    const latest = reviewNamed(context, id).data;
+    if (!current?.open || latest.posting || !isNewestReviewOf(context, id, pullRequest.url)) return;
+    if (current.headCommit !== latest.headCommit) notePullRequestMovedOn(context, id, current.headCommit);
+    else if (latest.pullRequestMovedOn) changeReview(context, id, { pullRequestMovedOn: undefined });
+  }
 
   /** Applies one incremental step of a running post to the latest review so concurrent user edits stay intact. */
   function applyStepUpdate(latest: Review, progress: PostProgress, update?: PostStepUpdate): Partial<Review> {
@@ -470,6 +517,8 @@ export function codeReviews(gh: GitHubCli) {
         return startPosting(context, item.id, checkedPostChoice(action));
       case "review-again":
         return reviewAgain(context, item);
+      case "check-pull-request-head":
+        return checkPullRequestHead(context, item, action.fresh === true);
     }
   }
 

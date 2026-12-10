@@ -26,6 +26,8 @@ export interface WalkthroughHost {
   choosePost(change: { as?: PostAs; body?: string }): void;
   post(choice: { as: PostAs; body: string }): void;
   reviewAgain(): void;
+  /** Has the review note it, in place of Post, when its pull request moved on since; `fresh` asks GitHub anew. */
+  checkPullRequestHead(options: { fresh: boolean }): void;
   /** The reviewed or toured version of a file, line by line. */
   readFile(path: string): Promise<string[]>;
   /** Finds definition locations for the symbol at `path:line:column` across the reviewed commit or tour folder. */

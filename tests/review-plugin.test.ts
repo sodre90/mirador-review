@@ -326,6 +326,8 @@ describe("the review plugin: reviews", () => {
   function movingPullRequest() {
     const pullRequest = {
       head: "",
+      state: "open" as "open" | "closed",
+      headAsks: 0,
       pendingReviewCommit: null as string | null,
       unreachable: false,
       answered: Promise.resolve(),
@@ -336,7 +338,10 @@ describe("the review plugin: reviews", () => {
     const gh: GitHubCli = async (args, body: any) => {
       await pullRequest.answered;
       if (pullRequest.unreachable) throw new Error("error connecting to api.github.com");
-      if (args[3] === "repos/team/shop/pulls/7") return { node_id: "PR_7", head: { sha: pullRequest.head } };
+      if (args[3] === "repos/team/shop/pulls/7") {
+        pullRequest.headAsks++;
+        return { node_id: "PR_7", state: pullRequest.state, head: { sha: pullRequest.head } };
+      }
       if (body.query.includes("states: PENDING")) {
         const nodes = pullRequest.pendingReviewCommit === null ? [] : [{ id: "PRR_1", url: "https://github.com/review/1", commit: { oid: pullRequest.pendingReviewCommit } }];
         return { data: { repository: { pullRequest: { reviews: { nodes } } } } };
@@ -435,6 +440,96 @@ describe("the review plugin: reviews", () => {
       await post();
       expect(movedOn()).toBeUndefined();
       expect(review().findings[0]?.postedAs).toEqual({ threadId: "thread-1" });
+    });
+
+    describe("asked by the review's view, with nothing posted", () => {
+      const checkHead = (act: (action: Record<string, unknown>) => Promise<unknown>, fresh = true) => act({ kind: "check-pull-request-head", fresh });
+
+      test("a pull request that moved on is noted in place of Post, as a failed post would", async () => {
+        const { pullRequest, act, movedOn, review, prompts } = await reviewOfPullRequest();
+        pullRequest.head = "e".repeat(40);
+        await checkHead(act);
+        expect(movedOn()).toEqual({ headCommit: "e".repeat(40), askedToReviewAgain: false });
+        expect(review().posting).toBeFalsy();
+        expect(pullRequest.threadsAdded).toBe(0);
+        expect(prompts).toEqual([]);
+      });
+
+      test("the note goes once the head is the reviewed one again, and a closed pull request gets none", async () => {
+        const { pullRequest, headCommit, act, movedOn } = await reviewOfPullRequest();
+        pullRequest.head = "e".repeat(40);
+        await checkHead(act);
+        pullRequest.head = headCommit;
+        await checkHead(act);
+        expect(movedOn()).toBeUndefined();
+
+        pullRequest.head = "f".repeat(40);
+        pullRequest.state = "closed";
+        await checkHead(act);
+        expect(movedOn()).toBeUndefined();
+      });
+
+      test("only the newest review of the pull request in the conversation asks, so an older one never offers Review again", async () => {
+        const { pullRequest, callTool, items, plugins, store, item, movedOn } = await reviewOfPullRequest();
+        const { directory } = gitRepository();
+        await callTool("review", reviewRequest(directory, { pullRequest: "https://github.com/team/shop/pull/7" }));
+        const newest = items().at(-1)!;
+        expect(newest.id).not.toBe(item.id);
+        pullRequest.head = "e".repeat(40);
+
+        await plugins.act(item.id, { kind: "check-pull-request-head", fresh: true });
+        expect(pullRequest.headAsks).toBe(0);
+        expect(movedOn()).toBeUndefined();
+
+        await plugins.act(newest.id, { kind: "check-pull-request-head", fresh: true });
+        expect(reviewOf(store.findCanvasItem(newest.id))?.pullRequestMovedOn).toEqual({ headCommit: "e".repeat(40), askedToReviewAgain: false });
+      });
+
+      test("asks of one pull request share GitHub's answer while it comes, and a little while after unless the review was just opened", async () => {
+        const { pullRequest, headCommit, act } = await reviewOfPullRequest();
+        pullRequest.head = headCommit;
+        const github = Promise.withResolvers<void>();
+        pullRequest.answered = github.promise;
+        const together = [checkHead(act), checkHead(act), checkHead(act, false)];
+        github.resolve();
+        await Promise.all(together);
+        expect(pullRequest.headAsks).toBe(1);
+
+        await checkHead(act, false);
+        expect(pullRequest.headAsks).toBe(1);
+        await checkHead(act);
+        expect(pullRequest.headAsks).toBe(2);
+      });
+
+      test("an open pull request's answer is kept half a minute, a closed one's until its review is opened again", async () => {
+        const { pullRequest, headCommit, act } = await reviewOfPullRequest();
+        pullRequest.head = headCommit;
+        const later = (minutes: number) => setSystemTime(new Date(Date.now() + minutes * 60_000));
+        try {
+          await checkHead(act);
+          later(1);
+          await checkHead(act, false);
+          expect(pullRequest.headAsks).toBe(2);
+
+          pullRequest.state = "closed";
+          await checkHead(act);
+          later(60);
+          await checkHead(act, false);
+          expect(pullRequest.headAsks).toBe(3);
+          await checkHead(act);
+          expect(pullRequest.headAsks).toBe(4);
+        } finally {
+          setSystemTime();
+        }
+      });
+
+      test("an ask gh can't make changes nothing", async () => {
+        const { pullRequest, act, movedOn, review } = await reviewOfPullRequest();
+        pullRequest.unreachable = true;
+        await checkHead(act);
+        expect(movedOn()).toBeUndefined();
+        expect(review().postFailure).toBeUndefined();
+      });
     });
 
     test("Review again does nothing while the pull request is where the review left it", async () => {

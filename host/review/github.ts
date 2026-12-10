@@ -62,7 +62,18 @@ const REVIEW_THREADS = `query($owner: String!, $repo: String!, $number: Int!, $a
 
 interface PullRequestResponse {
   node_id: string;
+  state: "open" | "closed";
   head: { sha: string };
+}
+
+export interface PullRequestHead {
+  headCommit: string;
+  open: boolean;
+}
+
+export async function pullRequestHead(pr: PullRequestRef, gh: GitHubCli): Promise<PullRequestHead> {
+  const { state, head } = (await gh(["api", "--hostname", pr.host, `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}`])) as PullRequestResponse;
+  return { headCommit: head.sha, open: state === "open" };
 }
 
 interface PendingReviewResponse {

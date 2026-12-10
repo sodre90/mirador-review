@@ -47,6 +47,9 @@ function useBridgedHost(item: PluginItem<Walkthrough>, context: PluginItemContex
     choosePost: (change) => reviewOnly({ kind: "choose-post", ...change }),
     post: (choice) => reviewOnly({ kind: "post", ...choice }),
     reviewAgain: () => reviewOnly({ kind: "review-again" }),
+    checkPullRequestHead: ({ fresh }) => {
+      if (isReview) void send({ kind: "check-pull-request-head", fresh }).catch(() => {});
+    },
     readFile: async (path) => (await send({ kind: "read-file", path })) as string[],
     resolveSymbol: async (query) => (await send({ kind: "resolve-symbol", ...query })) as ResolveSymbolResult,
     checkGitHubCli: async () => (isReview ? ((await send({ kind: "check-github-cli" })) as GitHubCliProblem | null) : null),

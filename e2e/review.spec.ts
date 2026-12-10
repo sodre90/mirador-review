@@ -666,6 +666,37 @@ test("with no gh on the machine, the Post panel says to install it, and Post wai
   await expect(post).toBeEnabled();
 });
 
+test("a review with nothing left to post says the pull request moved on when it is opened again, and offers Review again", async ({ page }) => {
+  rmSync(ghLoggedOut, { force: true });
+  await signIn(page, host);
+  const addProject = page.getByRole("button", { name: "+ Add a project directory" });
+  await expect(addProject.or(workspaceCard(page, host.projectDir))).toBeVisible();
+  if (await addProject.isVisible()) await addWorkspace(page, host.projectDir);
+  const conversationId = await startConversation(page);
+  await callPluginTool(host, conversationId, "review", review());
+  await untilWalkthroughPainted(page);
+  const reviewed = git("rev-parse", "HEAD");
+  const pushed = "6d25fee7c2b3c4d5e6f708192a3b4c5d6e7f8091";
+  const postPanel = (showing: Page) => walkthroughView(showing).locator(".review .post-panel");
+
+  await leaveAsDraft(postPanel(page));
+  await postPanel(page).getByRole("button", { name: "Post 2 findings to the pull request" }).click();
+  await expect(postPanel(page)).toContainText("Nothing new to post");
+
+  writeFakePrograms(pushed);
+  const reopened = await page.context().newPage();
+  try {
+    await reopened.goto(page.url());
+    await untilWalkthroughPainted(reopened);
+    await expect(postPanel(reopened)).toContainText(`The pull request has changed since the review: its head is 6d25fee7c2, the review is of ${reviewed.slice(0, 10)}.`);
+    await expect(postPanel(reopened).getByRole("button", { name: "Review again" })).toBeVisible();
+    await expect(postPanel(page).getByRole("button", { name: "Review again" })).toBeVisible();
+  } finally {
+    writeFakePrograms(reviewed);
+    await reopened.close();
+  }
+});
+
 test("once the pull request moved on, every page showing the review says so in place of Post, and Review again asks the agent once", async ({ page }) => {
   rmSync(ghLoggedOut, { force: true });
   await signIn(page, host);

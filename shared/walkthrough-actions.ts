@@ -50,7 +50,8 @@ export type WalkthroughAction =
   | { kind: "check-github-cli" }
   | { kind: "choose-post"; as?: PostAs; body?: string }
   | { kind: "post"; as?: PostAs; body?: string }
-  | { kind: "review-again" };
+  | { kind: "review-again" }
+  | { kind: "check-pull-request-head"; fresh?: boolean };
 
 /** What the view draws with from its first paint: the pane shares the user last left, and where they were in this item. */
 export interface Recalled {

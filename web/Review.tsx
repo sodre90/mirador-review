@@ -672,6 +672,19 @@ function useGitHubCliProblem(itemId: string, postsToGitHub: boolean) {
   return { problem, checking, checkAgain };
 }
 
+const PULL_REQUEST_HEAD_CHECK_EVERY_MS = 60_000;
+
+/** A review already posted has no Post left to fail, so it asks on its own whether the pull request moved on. */
+function useMovedOnCheck(itemId: string, postsToGitHub: boolean) {
+  const host = useWalkthroughHost();
+  useEffect(() => {
+    if (!postsToGitHub) return;
+    host.checkPullRequestHead({ fresh: true });
+    const timer = setInterval(() => document.visibilityState === "visible" && host.checkPullRequestHead({ fresh: false }), PULL_REQUEST_HEAD_CHECK_EVERY_MS);
+    return () => clearInterval(timer);
+  }, [itemId, postsToGitHub]);
+}
+
 function GitHubCliHint({ problem, host, checking, onCheckAgain }: { problem: GitHubCliProblem; host: string; checking: boolean; onCheckAgain: () => void }) {
   const login = <code>gh auth login --hostname {host}</code>;
   return (
@@ -802,6 +815,7 @@ function PostProgressIndicator({ progress }: { progress: PostProgress | undefine
 function PostPanel({ item }: { item: ReviewItem }) {
   const { review } = item;
   const gitHubCli = useGitHubCliProblem(item.id, review.pullRequest !== null);
+  useMovedOnCheck(item.id, review.pullRequest !== null);
   const host = useWalkthroughHost();
   const [typedBody, setTypedBody] = useState<string | null>(null);
   const [chosenPostAs, setChosenPostAs] = useState<PostAs | null>(null);

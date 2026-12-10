@@ -77,5 +77,5 @@ async function waitAtGate(step: string | null) {
 
 await waitAtGate(stepKey());
 
-if (called.includes("pulls/7")) console.log(JSON.stringify({ node_id: "PR_7", head: { sha: FAKE_GH_HEAD } }));
+if (called.includes("pulls/7")) console.log(JSON.stringify({ node_id: "PR_7", state: "open", head: { sha: FAKE_GH_HEAD } }));
 else if (called.includes("graphql")) console.log(JSON.stringify(graphqlAnswer()));
